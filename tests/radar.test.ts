@@ -12,6 +12,7 @@ import {
 import { computeMetroTrainsAtTime } from '../src/shared/metro.js';
 import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
 import { queryRadarSearch } from '../src/ui/search.js';
+import { SaigonCameraRig } from '../src/scene/camera-rig.js';
 import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
 
 describe('geo projection & polyline sampling', () => {
@@ -247,5 +248,80 @@ describe('Atmosphere and share URL state', () => {
     expect(routeSearch[0].kind).toBe('route');
     const plateSearch = queryRadarSearch('50F', ebms, buses, 10);
     expect(plateSearch[0].kind).toBe('bus');
+  });
+
+  it('queues stopped buses along the curved polyline instead of throwing them off-road', () => {
+    const interpolator = new FleetInterpolator();
+    interpolator.registerVariants([
+      {
+        routeId: 2,
+        routeNo: '02',
+        vars: [{ varId: 1, flatXZ: [0, 0, 100, 0], distanceMeters: 1000 }],
+      },
+    ]);
+    const t0 = Date.parse('2026-12-17T15:00:00+07:00');
+    interpolator.ingestShard(
+      [
+        {
+          plate: '50E00010',
+          routeId: 2,
+          routeNo: '02',
+          varId: 1,
+          x: 20,
+          z: 0,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 0,
+          distAlongRoute: 200,
+          routeLength: 1000,
+          nextStopName: 'Chợ Bến Thành',
+          etaSec: 120,
+          dts: '2026-12-17T15:00:00+07:00',
+        },
+        {
+          plate: '50E00011',
+          routeId: 2,
+          routeNo: '02',
+          varId: 1,
+          x: 20,
+          z: 0,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 0,
+          distAlongRoute: 200,
+          routeLength: 1000,
+          nextStopName: 'Chợ Bến Thành',
+          etaSec: 120,
+          dts: '2026-12-17T15:00:00+07:00',
+        },
+      ],
+      t0,
+    );
+    const sampled = interpolator.sampleAll(t0);
+    expect(sampled).toHaveLength(2);
+    // Separated by ~2.8 world units (28m) along +X road axis while staying on the 2.2m right lane (z ~ 0.22)
+    const gapX = Math.abs(sampled[0].x - sampled[1].x);
+    expect(gapX).toBeCloseTo(2.8, 1);
+    expect(sampled[0].z).toBeCloseTo(0.22, 2);
+    expect(sampled[1].z).toBeCloseTo(0.22, 2);
+  });
+
+  it('supports zoomBy, toggleTiltMode, and resetNorth on SaigonCameraRig', () => {
+    const rig = new SaigonCameraRig('overview');
+    const startDist = rig.desired.distance;
+    rig.zoomBy(0.5);
+    expect(rig.desired.distance).toBeCloseTo(startDist * 0.5, 4);
+
+    expect(rig.getOrientationState().isTopDown).toBe(false);
+    rig.toggleTiltMode();
+    expect(rig.getOrientationState().isTopDown).toBe(true);
+    rig.toggleTiltMode();
+    expect(rig.getOrientationState().isTopDown).toBe(false);
+
+    rig.desired.yaw = 1.2;
+    rig.resetNorth();
+    expect(rig.desired.yaw).toBe(0);
   });
 });

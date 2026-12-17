@@ -41,6 +41,15 @@ async function bootstrap(): Promise<void> {
   const timeReadout = document.querySelector<HTMLElement>('#time-readout');
   const timeSlider = document.querySelector<HTMLInputElement>('#time-slider');
   const dataSourceNote = document.querySelector<HTMLElement>('#data-source-note');
+  const drawerToggleButton = document.querySelector<HTMLButtonElement>('#drawer-toggle-btn');
+  const controlsDrawer = document.querySelector<HTMLElement>('#controls-drawer');
+  const mobileTelemetryCopy = document.querySelector<HTMLElement>('#mobile-telemetry-copy');
+  const mapControls = document.querySelector<HTMLElement>('#map-controls');
+  const mapZoomInButton = document.querySelector<HTMLButtonElement>('#map-zoom-in');
+  const mapZoomOutButton = document.querySelector<HTMLButtonElement>('#map-zoom-out');
+  const mapTiltButton = document.querySelector<HTMLButtonElement>('#map-tilt-btn');
+  const mapNorthButton = document.querySelector<HTMLButtonElement>('#map-north-btn');
+  const compassArrow = document.querySelector<SVGElement>('#compass-arrow');
 
   const inspector: InspectorElements = {
     panel: document.querySelector<HTMLElement>('#inspector-panel')!,
@@ -92,6 +101,14 @@ async function bootstrap(): Promise<void> {
     if (manualHour === null && timeSlider) {
       timeSlider.value = snapshot.hour.toFixed(1);
     }
+    const orientation = scene.cameraRig.getOrientationState();
+    if (compassArrow) {
+      const degrees = Math.round((-orientation.yaw * 180) / Math.PI);
+      compassArrow.style.transform = `rotate(${degrees}deg)`;
+    }
+    if (mapTiltButton) {
+      mapTiltButton.textContent = orientation.isTopDown ? '2D' : '3D';
+    }
   };
 
   scene.onSelect = selection => {
@@ -100,6 +117,9 @@ async function bootstrap(): Promise<void> {
       isFollowingBus = false;
     }
     renderInspector(inspector, selection, isFollowingBus);
+    if (mapControls && window.innerWidth <= 960) {
+      mapControls.hidden = Boolean(selection);
+    }
   };
 
   scene.onFrameStats = visibleCount => {
@@ -110,7 +130,11 @@ async function bootstrap(): Promise<void> {
     const trackedTotal = scene.interpolator.count();
     const metroPart = metroOperating ? `${metroTrainCount} tàu Metro` : 'Metro nghỉ đêm';
     const trafficPart = tomTomConfigured ? 'TomTom live' : 'Chưa gắn key TomTom';
-    telemetryLine.textContent = `${trackedTotal} xe buýt live / ${metroPart} / ${trafficPart}`;
+    const summary = `${trackedTotal} xe buýt live / ${metroPart} / ${trafficPart}`;
+    telemetryLine.textContent = summary;
+    if (mobileTelemetryCopy) {
+      mobileTelemetryCopy.textContent = `${trackedTotal} buýt / ${metroPart}`;
+    }
   };
 
   // Start rendering city & landmarks immediately while shards stream in
@@ -177,8 +201,8 @@ async function bootstrap(): Promise<void> {
       scene.setTrafficSegments(payload.segments ?? []);
       if (dataSourceNote) {
         dataSourceNote.textContent = tomTomConfigured
-          ? 'Buýt live: ebms.vn / Kẹt xe: TomTom / Nền: OSM / Metro 1: lịch trình'
-          : 'Buýt live: ebms.vn / Nền: OSM / Metro 1: lịch trình';
+          ? 'Kéo: di chuyển / Chuột phải hoặc 2 ngón: xoay 3D / TomTom, ebms.vn, OSM'
+          : 'Kéo: di chuyển / Chuột phải hoặc 2 ngón: xoay 3D / Nguồn: ebms.vn, OSM';
       }
       updateTelemetryText();
     } catch {
@@ -213,6 +237,18 @@ async function bootstrap(): Promise<void> {
     if (document.hidden) return;
     void pollTraffic();
   }, 60000);
+
+  // Mobile controls drawer & map navigation buttons
+  drawerToggleButton?.addEventListener('click', () => {
+    const nextOpen = drawerToggleButton.getAttribute('aria-expanded') !== 'true';
+    drawerToggleButton.setAttribute('aria-expanded', String(nextOpen));
+    controlsDrawer?.classList.toggle('is-open', nextOpen);
+  });
+
+  mapZoomInButton?.addEventListener('click', () => scene.cameraRig.zoomBy(0.72));
+  mapZoomOutButton?.addEventListener('click', () => scene.cameraRig.zoomBy(1.38));
+  mapTiltButton?.addEventListener('click', () => scene.cameraRig.toggleTiltMode());
+  mapNorthButton?.addEventListener('click', () => scene.cameraRig.resetNorth());
 
   // Layer toggles
   document.querySelectorAll<HTMLButtonElement>('[data-layer]').forEach(button => {
@@ -319,6 +355,7 @@ async function bootstrap(): Promise<void> {
       scene.setSelectedRoute(match.route.routeId, true);
       currentSelection = { kind: 'route', route: match.route };
       renderInspector(inspector, currentSelection, false);
+      if (mapControls && window.innerWidth <= 960) mapControls.hidden = true;
     } else {
       syncPresetButtons(null);
       scene.selectBusByPlate(null);
@@ -340,6 +377,7 @@ async function bootstrap(): Promise<void> {
     currentSelection = null;
     isFollowingBus = false;
     renderInspector(inspector, null, false);
+    if (mapControls) mapControls.hidden = false;
   });
 
   inspector.followButton.addEventListener('click', () => {
@@ -375,6 +413,7 @@ async function bootstrap(): Promise<void> {
         currentSelection = null;
         isFollowingBus = false;
         renderInspector(inspector, null, false);
+        if (mapControls) mapControls.hidden = false;
       }
     }
   });

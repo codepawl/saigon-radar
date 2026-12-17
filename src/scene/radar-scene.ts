@@ -1,4 +1,5 @@
 import { CrucibleRenderer, box, projectToScreen } from '@codepawlhq/crucible';
+import { latLngToWorld } from '../shared/geo.js';
 import { getMetroWorldTrack, type MetroTrainState } from '../shared/metro.js';
 import type { TrafficSegment } from '../../worker/traffic.js';
 import { resolveSaigonAtmosphere, type SaigonAtmosphereSnapshot } from './atmosphere.js';
@@ -97,12 +98,64 @@ const Y_METRO_VIADUCT = 0.95;
 const Y_BUS = 0.085;
 const Y_METRO_TRAIN = 0.96;
 
-function hashPlate(plate: string): number {
-  let hash = 0;
-  for (let i = 0; i < plate.length; i++) {
-    hash = (hash * 31 + plate.charCodeAt(i)) | 0;
+interface WaterPolyEntry {
+  xz: number[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function pointInPolygonXZ(px: number, pz: number, flatXZ: number[]): boolean {
+  const count = Math.floor(flatXZ.length / 2);
+  let inside = false;
+  for (let i = 0, j = count - 1; i < count; j = i++) {
+    const xi = flatXZ[i * 2];
+    const zi = flatXZ[i * 2 + 1];
+    const xj = flatXZ[j * 2];
+    const zj = flatXZ[j * 2 + 1];
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-9) + xi;
+    if (intersect) inside = !inside;
   }
-  return Math.abs(hash);
+  return inside;
+}
+
+function computePolygonBox(xz: number[]): WaterPolyEntry {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i + 1 < xz.length; i += 2) {
+    if (xz[i] < minX) minX = xz[i];
+    if (xz[i] > maxX) maxX = xz[i];
+    if (xz[i + 1] < minZ) minZ = xz[i + 1];
+    if (xz[i + 1] > maxZ) maxZ = xz[i + 1];
+  }
+  return { xz, minX, maxX, minZ, maxZ };
+}
+
+const HERO_BRIDGE_DECKS: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> = (() => {
+  const basonA = latLngToWorld(10.7798, 106.7052);
+  const basonB = latLngToWorld(10.7829, 106.7134);
+  const tt1A = latLngToWorld(10.7897, 106.7160);
+  const tt1B = latLngToWorld(10.7852, 106.7222);
+  const sgA = latLngToWorld(10.7998, 106.7242);
+  const sgB = latLngToWorld(10.8004, 106.7318);
+  return [
+    { ax: basonA.x, az: basonA.z, bx: basonB.x, bz: basonB.z, yDeck: 1.56, halfWidth: 2.0 },
+    { ax: tt1A.x, az: tt1A.z, bx: tt1B.x, bz: tt1B.z, yDeck: 1.52, halfWidth: 2.0 },
+    { ax: sgA.x, az: sgA.z, bx: sgB.x, bz: sgB.z, yDeck: 1.57, halfWidth: 2.2 },
+  ];
+})();
+
+function pointToSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq)) : 0;
+  const cx = ax + t * dx;
+  const cz = az + t * dz;
+  return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
 }
 
 function writeYawMatrix(target: Float32Array, tx: number, ty: number, tz: number, yawRad: number, scale = 1): void {
@@ -178,10 +231,12 @@ export class SaigonRadarScene {
   private buildingWallsPart: ScenePart;
   private buildingRoofsPart: ScenePart;
   private roadsPart: ScenePart;
+  private busCorridorPart: ScenePart;
   private bridgesPart: ScenePart;
   private metroViaductPart: ScenePart;
   private selectedRoutePart: ScenePart | null = null;
   private landmarkTags: LandmarkTag[];
+  private waterPolyEntries: WaterPolyEntry[] = [];
   private treeParts: ScenePart[] = [];
   private busBodyPool: ScenePart[] = [];
   private busTrimPool: ScenePart[] = [];
@@ -263,13 +318,13 @@ export class SaigonRadarScene {
     };
 
     const waterPolys = cityData.waterPolys.slice();
-    const waterwayLines = cityData.waterways.map(way => ({
-      xz: way.xz,
-      width: way.kind === 'river' ? 28 : 4.2,
-    }));
-    if (cityData.saigonRiverRibbon?.length >= 4) {
-      waterwayLines.push({ xz: cityData.saigonRiverRibbon, width: 32 });
-    }
+    this.waterPolyEntries = waterPolys.map(computePolygonBox);
+    const waterwayLines = cityData.waterways
+      .filter(way => way.kind === 'canal')
+      .map(way => ({
+        xz: way.xz,
+        width: 1.15,
+      }));
     const waterRibbonGeom = buildRibbonsGeometry(waterwayLines, Y_WATER, 0, 0.08);
     const waterPolyGeom = buildFlatPolygonsGeometry(waterPolys, Y_WATER - 0.005, 0.06);
     const mergedWater = mergeGeometries([waterPolyGeom, waterRibbonGeom]);
@@ -351,7 +406,9 @@ export class SaigonRadarScene {
           ? 1.25
           : road.kind === 'secondary'
           ? 0.88
-          : 0.62;
+          : road.kind === 'tertiary'
+          ? 0.65
+          : 0.46;
       if (road.bridge) {
         bridgeRibbons.push({ xz: road.xz, width });
       } else {
@@ -376,6 +433,52 @@ export class SaigonRadarScene {
       castShadow: false,
       receiveShadow: true,
       visible: true,
+    };
+
+    // Guaranteed paved asphalt beneath bus terminal yards and outer HCMC bus corridors (excluding water spans)
+    const busCorridorRibbons: Array<{ xz: number[]; width: number }> = [];
+    const seenSegments = new Set<string>();
+    for (const route of ebmsData.routes) {
+      for (const variant of route.vars) {
+        const xz = variant.flatXZ;
+        for (let i = 0; i + 3 < xz.length; i += 2) {
+          const ax = xz[i];
+          const az = xz[i + 1];
+          const bx = xz[i + 2];
+          const bz = xz[i + 3];
+          if (Math.abs(ax) > 900 || Math.abs(az) > 900 || Math.abs(bx) > 900 || Math.abs(bz) > 900) continue;
+          const mx = (ax + bx) * 0.5;
+          const mz = (az + bz) * 0.5;
+          if (this.isPointInWater(mx, mz)) continue;
+          const segKey = `${Math.round(ax)},${Math.round(az)}:${Math.round(bx)},${Math.round(bz)}`;
+          if (seenSegments.has(segKey)) continue;
+          seenSegments.add(segKey);
+          busCorridorRibbons.push({ xz: [ax, az, bx, bz], width: 0.88 });
+        }
+      }
+    }
+    const busCorridorGeom = buildRibbonsGeometry(
+      busCorridorRibbons.length > 0 ? busCorridorRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
+      Y_ROADS - 0.006,
+      0,
+      0.45,
+    );
+    this.busCorridorPart = {
+      name: 'saigon-bus-corridor-roads',
+      geometry: busCorridorGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.76, 0.77, 0.80],
+        metallic: 0.0,
+        roughness: 0.88,
+        emission: 0,
+        emissiveColor: [1.0, 0.86, 0.65],
+        map: roadTextures.map,
+        emissiveMap: roadTextures.emissiveMap,
+      },
+      castShadow: false,
+      receiveShadow: true,
+      visible: busCorridorRibbons.length > 0,
     };
 
     const bridgesGeom = buildRibbonsGeometry(
@@ -709,6 +812,26 @@ export class SaigonRadarScene {
     }
   }
 
+  private isPointInWater(px: number, pz: number): boolean {
+    for (const entry of this.waterPolyEntries) {
+      if (px < entry.minX || px > entry.maxX || pz < entry.minZ || pz > entry.maxZ) continue;
+      if (pointInPolygonXZ(px, pz, entry.xz)) return true;
+    }
+    return false;
+  }
+
+  private resolveBusElevationY(px: number, pz: number): number {
+    for (const heroBridge of HERO_BRIDGE_DECKS) {
+      if (pointToSegmentDistSq(px, pz, heroBridge.ax, heroBridge.az, heroBridge.bx, heroBridge.bz) <= heroBridge.halfWidth * heroBridge.halfWidth) {
+        return heroBridge.yDeck;
+      }
+    }
+    if (this.isPointInWater(px, pz)) {
+      return Y_BRIDGES + 0.01;
+    }
+    return Y_BUS;
+  }
+
   private baseStaticParts(): ScenePart[] {
     return [
       this.groundPart,
@@ -716,6 +839,7 @@ export class SaigonRadarScene {
       this.waterPart,
       this.buildingWallsPart,
       this.buildingRoofsPart,
+      this.busCorridorPart,
       this.roadsPart,
       this.bridgesPart,
       this.metroViaductPart,
@@ -853,6 +977,8 @@ export class SaigonRadarScene {
     this.buildingRoofsPart.material.color = atmosphere.roofColor;
     this.roadsPart.material.color = atmosphere.roadColor;
     this.roadsPart.material.emission = atmosphere.roadEmission;
+    this.busCorridorPart.material.color = atmosphere.roadColor;
+    this.busCorridorPart.material.emission = atmosphere.roadEmission;
     this.bridgesPart.material.color = atmosphere.roadColor;
     this.bridgesPart.material.emission = atmosphere.roadEmission;
     dirtyParts.push(
@@ -861,6 +987,7 @@ export class SaigonRadarScene {
       this.waterPart,
       this.buildingWallsPart,
       this.buildingRoofsPart,
+      this.busCorridorPart,
       this.roadsPart,
       this.bridgesPart,
     );
@@ -880,7 +1007,11 @@ export class SaigonRadarScene {
     const routeFilter = this.selectedRouteId !== null && !this.selectedBusPlate
       ? this.routeById.get(this.selectedRouteId)?.routeNo ?? null
       : null;
-    this.activeBuses = this.layers.buses ? this.interpolator.sampleAll(nowMs, routeFilter) : [];
+    this.activeBuses = this.layers.buses
+      ? this.interpolator
+          .sampleAll(nowMs, routeFilter)
+          .filter(bus => Math.abs(bus.x) <= 880 && Math.abs(bus.z) <= 880)
+      : [];
     const busCount = Math.min(MAX_BUS_SLOTS, this.activeBuses.length);
 
     let followBus: InterpolatedBus | null = null;
@@ -898,24 +1029,14 @@ export class SaigonRadarScene {
         }
         const scale = isSelected ? 1.28 : 1.0;
         const baseColor = routeColorFromNo(bus.routeNo);
-        let renderX = bus.x;
-        let renderZ = bus.z;
-        if (bus.speedKmh < 1) {
-          const hash = hashPlate(bus.plate);
-          const lateralSlot = (hash % 3) - 1;
-          const longitudinalSlot = ((hash >> 2) % 4) - 1.5;
-          const lateralOffset = lateralSlot * 1.45;
-          const longOffset = longitudinalSlot * 3.1;
-          renderX += Math.cos(bus.headingRad) * longOffset - Math.sin(bus.headingRad) * lateralOffset;
-          renderZ += -Math.sin(bus.headingRad) * longOffset - Math.cos(bus.headingRad) * lateralOffset;
-        }
+        const busY = this.resolveBusElevationY(bus.x, bus.z);
 
         bodyPart.visible = true;
         trimPart.visible = true;
         headPart.visible = true;
         tailPart.visible = true;
 
-        writeYawMatrix(bodyPart.matrix, renderX, Y_BUS, renderZ, bus.headingRad, scale);
+        writeYawMatrix(bodyPart.matrix, bus.x, busY, bus.z, bus.headingRad, scale);
         trimPart.matrix.set(bodyPart.matrix);
         headPart.matrix.set(bodyPart.matrix);
         tailPart.matrix.set(bodyPart.matrix);

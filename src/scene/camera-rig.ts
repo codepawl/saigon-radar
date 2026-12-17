@@ -62,7 +62,7 @@ function orbitFromEyeTarget(eye: readonly [number, number, number], target: read
   const dz = eye[2] - target[2];
   const distance = Math.max(8, Math.hypot(dx, dy, dz));
   const yaw = Math.atan2(dx, dz);
-  const pitch = clamp(Math.asin(clamp(dy / distance, -0.99, 0.99)), 0.08, 1.48);
+  const pitch = clamp(Math.asin(clamp(dy / distance, -0.99, 0.99)), 0.14, 1.48);
   return {
     yaw,
     pitch,
@@ -85,10 +85,14 @@ export class SaigonCameraRig {
   desired: OrbitCameraState;
   private followTarget: [number, number, number] | null = null;
   private activeKeys = new Set<string>();
-  private draggingMode: 'orbit' | 'pan' | null = null;
-  private lastPointerX = 0;
-  private lastPointerY = 0;
+  private pointers = new Map<number, { x: number; y: number }>();
+  private primaryDragMode: 'pan' | 'orbit' | null = null;
+  private pointerDownTimeMs = 0;
   private dragMoved = false;
+  private lastTapTimeMs = 0;
+  private prevPinchDist = 0;
+  private prevPinchAngle = 0;
+  private prevPinchCenterY = 0;
   onUserInteraction?: () => void;
 
   constructor(initialPresetId = 'overview') {
@@ -110,8 +114,31 @@ export class SaigonCameraRig {
 
   flyToPoint(x: number, z: number, distance = 58): void {
     this.desired.target = [clamp(x, -750, 750), 1.5, clamp(z, -750, 750)];
-    this.desired.distance = clamp(distance, 14, 520);
+    this.desired.distance = clamp(distance, 12, 520);
     this.desired.pitch = clamp(this.desired.pitch, 0.25, 1.05);
+  }
+
+  zoomBy(factor: number): void {
+    this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
+  }
+
+  toggleTiltMode(): void {
+    const isTopDown = this.desired.pitch > 1.08;
+    this.desired.pitch = isTopDown ? 0.56 : 1.38;
+  }
+
+  resetNorth(): void {
+    // Wrap yaw to shortest turn toward 0
+    const wrapped = Math.atan2(Math.sin(this.desired.yaw), Math.cos(this.desired.yaw));
+    this.current.yaw = wrapped;
+    this.desired.yaw = 0;
+  }
+
+  getOrientationState(): { yaw: number; isTopDown: boolean } {
+    return {
+      yaw: this.current.yaw,
+      isTopDown: this.desired.pitch > 1.08,
+    };
   }
 
   setFollowTarget(x: number | null, z: number | null): void {
@@ -122,60 +149,171 @@ export class SaigonCameraRig {
     this.followTarget = [x, 1.2, z];
     this.desired.target = [x, 1.2, z];
     if (this.desired.distance > 75) {
-      this.desired.distance = 38;
+      this.desired.distance = 34;
       this.desired.pitch = 0.45;
     }
   }
 
+  private panByPixels(dx: number, dy: number): void {
+    this.followTarget = null;
+    this.onUserInteraction?.();
+    const panScale = this.desired.distance * 0.00145;
+    const rightX = Math.cos(this.desired.yaw);
+    const rightZ = -Math.sin(this.desired.yaw);
+    const forwardX = -Math.sin(this.desired.yaw);
+    const forwardZ = -Math.cos(this.desired.yaw);
+    this.desired.target[0] = clamp(this.desired.target[0] - rightX * dx * panScale + forwardX * dy * panScale, -750, 750);
+    this.desired.target[2] = clamp(this.desired.target[2] - rightZ * dx * panScale + forwardZ * dy * panScale, -750, 750);
+  }
+
   attach(canvas: HTMLCanvasElement, onClickPick: (clientX: number, clientY: number) => void): () => void {
+    const syncTwoFingerBaseline = () => {
+      const pair = Array.from(this.pointers.values());
+      if (pair.length !== 2) return;
+      const dx = pair[1].x - pair[0].x;
+      const dy = pair[1].y - pair[0].y;
+      this.prevPinchDist = Math.max(10, Math.hypot(dx, dy));
+      this.prevPinchAngle = Math.atan2(dy, dx);
+      this.prevPinchCenterY = (pair[0].y + pair[1].y) * 0.5;
+    };
+
     const onPointerDown = (event: PointerEvent) => {
-      this.lastPointerX = event.clientX;
-      this.lastPointerY = event.clientY;
-      this.dragMoved = false;
-      this.draggingMode = event.button === 2 || event.shiftKey ? 'pan' : 'orbit';
-      canvas.setPointerCapture(event.pointerId);
+      this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (canvas.setPointerCapture) {
+        try {
+          canvas.setPointerCapture(event.pointerId);
+        } catch {
+          // Ignore synthetic pointer events
+        }
+      }
+      if (this.pointers.size === 1) {
+        this.dragMoved = false;
+        this.pointerDownTimeMs = performance.now();
+        const wantsOrbit = event.button === 2 || event.shiftKey || event.altKey || event.metaKey;
+        this.primaryDragMode = wantsOrbit ? 'orbit' : 'pan';
+      } else if (this.pointers.size === 2) {
+        this.dragMoved = true;
+        this.primaryDragMode = null;
+        syncTwoFingerBaseline();
+      }
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      if (!this.draggingMode) return;
-      const dx = event.clientX - this.lastPointerX;
-      const dy = event.clientY - this.lastPointerY;
-      if (Math.hypot(dx, dy) > 3) {
-        this.dragMoved = true;
-      }
-      this.lastPointerX = event.clientX;
-      this.lastPointerY = event.clientY;
+      const previous = this.pointers.get(event.pointerId);
+      if (!previous) return;
+      const dx = event.clientX - previous.x;
+      const dy = event.clientY - previous.y;
+      this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
-      if (this.draggingMode === 'orbit') {
-        this.desired.yaw -= dx * 0.0055;
-        this.desired.pitch = clamp(this.desired.pitch + dy * 0.005, 0.08, 1.48);
-      } else {
-        this.followTarget = null;
-        this.onUserInteraction?.();
-        const panScale = this.desired.distance * 0.0014;
-        const rightX = Math.cos(this.desired.yaw);
-        const rightZ = -Math.sin(this.desired.yaw);
-        const forwardX = -Math.sin(this.desired.yaw);
-        const forwardZ = -Math.cos(this.desired.yaw);
-        this.desired.target[0] = clamp(this.desired.target[0] - rightX * dx * panScale + forwardX * dy * panScale, -750, 750);
-        this.desired.target[2] = clamp(this.desired.target[2] - rightZ * dx * panScale + forwardZ * dy * panScale, -750, 750);
+      if (this.pointers.size === 2) {
+        const pair = Array.from(this.pointers.values());
+        const spanX = pair[1].x - pair[0].x;
+        const spanY = pair[1].y - pair[0].y;
+        const dist = Math.max(10, Math.hypot(spanX, spanY));
+        const angle = Math.atan2(spanY, spanX);
+        const centerY = (pair[0].y + pair[1].y) * 0.5;
+
+        // 2-finger pinch zoom
+        if (this.prevPinchDist > 0) {
+          const ratio = this.prevPinchDist / dist;
+          this.desired.distance = clamp(this.desired.distance * ratio, 10, 620);
+        }
+
+        // 2-finger twist yaw orbit
+        let dAngle = angle - this.prevPinchAngle;
+        if (dAngle > Math.PI) dAngle -= Math.PI * 2;
+        if (dAngle < -Math.PI) dAngle += Math.PI * 2;
+        this.desired.yaw += dAngle;
+
+        // 2-finger vertical drag pitch tilt
+        const dCenterY = centerY - this.prevPinchCenterY;
+        this.desired.pitch = clamp(this.desired.pitch + dCenterY * 0.005, 0.14, 1.48);
+
+        this.prevPinchDist = dist;
+        this.prevPinchAngle = angle;
+        this.prevPinchCenterY = centerY;
+        return;
+      }
+
+      if (this.pointers.size === 1) {
+        if (Math.hypot(dx, dy) > 2.5) {
+          this.dragMoved = true;
+        }
+        if (this.primaryDragMode === 'orbit') {
+          this.desired.yaw -= dx * 0.0055;
+          this.desired.pitch = clamp(this.desired.pitch + dy * 0.005, 0.14, 1.48);
+        } else if (this.primaryDragMode === 'pan') {
+          this.panByPixels(dx, dy);
+        }
       }
     };
 
-    const onPointerUp = (event: PointerEvent) => {
-      const wasOrbitClick = !this.dragMoved && event.button === 0;
-      this.draggingMode = null;
-      if (canvas.hasPointerCapture(event.pointerId)) {
-        canvas.releasePointerCapture(event.pointerId);
+    const onPointerUpOrCancel = (event: PointerEvent) => {
+      const wasQuickSingleTap =
+        event.type === 'pointerup' &&
+        this.pointers.size === 1 &&
+        !this.dragMoved &&
+        event.button === 0 &&
+        performance.now() - this.pointerDownTimeMs < 350;
+
+      this.pointers.delete(event.pointerId);
+      if (canvas.hasPointerCapture?.(event.pointerId)) {
+        try {
+          canvas.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore
+        }
       }
-      if (wasOrbitClick) {
+
+      if (this.pointers.size === 1) {
+        this.primaryDragMode = 'pan';
+      } else if (this.pointers.size === 0) {
+        this.primaryDragMode = null;
+      }
+
+      if (wasQuickSingleTap) {
+        const now = performance.now();
+        if (event.pointerType === 'touch' && now - this.lastTapTimeMs < 280) {
+          this.zoomBy(0.62);
+          this.lastTapTimeMs = 0;
+          return;
+        }
+        this.lastTapTimeMs = now;
         onClickPick(event.clientX, event.clientY);
       }
     };
 
+    const onDoubleClick = (event: MouseEvent) => {
+      event.preventDefault();
+      this.zoomBy(0.62);
+    };
+
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      const factor = Math.exp(event.deltaY * 0.0012);
+      if (event.ctrlKey) {
+        // Trackpad pinch-to-zoom on macOS/Chrome
+        const factor = Math.exp(event.deltaY * 0.009);
+        this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
+        return;
+      }
+
+      const isTrackpadTwoFinger =
+        event.deltaMode === 0 &&
+        (Math.abs(event.deltaX) > 0 || Math.abs(event.deltaY) < 48 || !Number.isInteger(event.deltaY));
+
+      if (isTrackpadTwoFinger) {
+        if (event.shiftKey || event.altKey) {
+          this.desired.yaw -= event.deltaX * 0.0045;
+          this.desired.pitch = clamp(this.desired.pitch + event.deltaY * 0.0045, 0.14, 1.48);
+        } else {
+          // Natural trackpad panning across Saigon
+          this.panByPixels(-event.deltaX * 1.1, -event.deltaY * 1.1);
+        }
+        return;
+      }
+
+      // Traditional discrete mouse wheel zooms smoothly
+      const factor = Math.exp(event.deltaY * 0.0014);
       this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
     };
 
@@ -194,7 +332,9 @@ export class SaigonCameraRig {
 
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointerup', onPointerUpOrCancel);
+    canvas.addEventListener('pointercancel', onPointerUpOrCancel);
+    canvas.addEventListener('dblclick', onDoubleClick);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('keydown', onKeyDown);
@@ -203,7 +343,9 @@ export class SaigonCameraRig {
     return () => {
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointerup', onPointerUpOrCancel);
+      canvas.removeEventListener('pointercancel', onPointerUpOrCancel);
+      canvas.removeEventListener('dblclick', onDoubleClick);
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown);
@@ -245,7 +387,7 @@ export class SaigonCameraRig {
       this.desired.target[2] = this.followTarget[2];
     }
 
-    const alpha = 1 - Math.exp(-9 * Math.min(0.1, dtSeconds));
+    const alpha = 1 - Math.exp(-10 * Math.min(0.1, dtSeconds));
     this.current.yaw += (this.desired.yaw - this.current.yaw) * alpha;
     this.current.pitch += (this.desired.pitch - this.current.pitch) * alpha;
     this.current.distance += (this.desired.distance - this.current.distance) * alpha;

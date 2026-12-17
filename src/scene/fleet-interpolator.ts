@@ -31,6 +31,9 @@ interface TrackedBusState {
   baseDistMeters: number;
 }
 
+const MIN_CONVOY_GAP_METERS = 28;
+const RIGHT_LANE_OFFSET_WORLD = 0.22; // 2.2m right of centerline (stays strictly inside asphalt lane)
+
 export class FleetInterpolator {
   private tracked = new Map<string, TrackedBusState>();
   private variantIndex = new Map<string, RouteVariantLookup>();
@@ -70,7 +73,6 @@ export class FleetInterpolator {
       }
     }
 
-    // Evict stale buses unseen for > 95 seconds
     for (const [plate, entry] of this.tracked.entries()) {
       if (nowMs - entry.observedAtMs > 95000) {
         this.tracked.delete(plate);
@@ -82,6 +84,15 @@ export class FleetInterpolator {
     const out: InterpolatedBus[] = [];
     const normalizedFilter = filterRouteNo?.trim().toLowerCase() || '';
 
+    interface PendingSample {
+      entry: TrackedBusState;
+      varKey: string;
+      targetDist: number;
+      elapsedSec: number;
+    }
+
+    const byVariant = new Map<string, PendingSample[]>();
+
     for (const entry of this.tracked.values()) {
       const record = entry.record;
       if (normalizedFilter && record.routeNo.toLowerCase() !== normalizedFilter) {
@@ -90,44 +101,67 @@ export class FleetInterpolator {
 
       const elapsedSec = Math.max(0, Math.min(22, (nowMs - entry.observedAtMs) / 1000));
       const speedMetersPerSec = (record.speedKmh * 1000) / 3600;
-      const lookup = this.variantIndex.get(`${record.routeId}:${record.varId}`);
+      const varKey = `${record.routeId}:${record.varId}`;
+      const lookup = this.variantIndex.get(varKey);
+      const maxDist = lookup ? lookup.totalMeters : record.routeLength;
+      const targetDist = Math.max(0, Math.min(maxDist, entry.baseDistMeters + speedMetersPerSec * elapsedSec * 0.72));
 
-      let x = record.x;
-      let z = record.z;
-      let lat = record.lat;
-      let lng = record.lng;
-      let headingRad = record.headingRad;
+      if (!byVariant.has(varKey)) byVariant.set(varKey, []);
+      byVariant.get(varKey)!.push({ entry, varKey, targetDist, elapsedSec });
+    }
 
-      if (lookup && lookup.flatXZ.length >= 4) {
-        // Dead-reckon smoothly along the actual curved route polyline
-        const targetDist = Math.min(lookup.totalMeters, entry.baseDistMeters + speedMetersPerSec * elapsedSec * 0.72);
-        const sample = sampleFlatPolylineAtMeters(lookup.flatXZ, lookup.cumDist, targetDist);
-        x = sample.x;
-        z = sample.z;
-        lat = sample.lat;
-        lng = sample.lng;
-        headingRad = sample.headingRad;
+    // Queue buses along the actual curved polyline (never displace off-road!)
+    for (const group of byVariant.values()) {
+      group.sort((first, second) => second.targetDist - first.targetDist);
+      let prevPlacedDist = Infinity;
+
+      for (const item of group) {
+        let finalDist = item.targetDist;
+        if (prevPlacedDist - finalDist < MIN_CONVOY_GAP_METERS) {
+          finalDist = Math.max(0, prevPlacedDist - MIN_CONVOY_GAP_METERS);
+        }
+        prevPlacedDist = finalDist;
+
+        const record = item.entry.record;
+        const lookup = this.variantIndex.get(item.varKey);
+        let x = record.x;
+        let z = record.z;
+        let lat = record.lat;
+        let lng = record.lng;
+        let headingRad = record.headingRad;
+
+        if (lookup && lookup.flatXZ.length >= 4) {
+          const sample = sampleFlatPolylineAtMeters(lookup.flatXZ, lookup.cumDist, finalDist);
+          // Slight right-hand traffic lane offset perpendicular to travel heading (stays inside road width)
+          const rightX = Math.sin(sample.headingRad) * RIGHT_LANE_OFFSET_WORLD;
+          const rightZ = Math.cos(sample.headingRad) * RIGHT_LANE_OFFSET_WORLD;
+          x = sample.x + rightX;
+          z = sample.z + rightZ;
+          lat = sample.lat;
+          lng = sample.lng;
+          headingRad = sample.headingRad;
+        }
+
+        const dtsMs = record.dts ? Date.parse(record.dts) : item.entry.observedAtMs;
+        const ageSec = Math.max(0, Math.round((nowMs - (Number.isFinite(dtsMs) ? dtsMs : item.entry.observedAtMs)) / 1000));
+
+        out.push({
+          plate: record.plate,
+          routeId: record.routeId,
+          routeNo: record.routeNo,
+          varId: record.varId,
+          x,
+          z,
+          lat,
+          lng,
+          headingRad,
+          speedKmh: record.speedKmh,
+          nextStopName: record.nextStopName,
+          etaSec: Math.max(0, Math.round(record.etaSec - item.elapsedSec)),
+          dts: record.dts,
+          ageSec,
+        });
       }
-
-      const dtsMs = record.dts ? Date.parse(record.dts) : entry.observedAtMs;
-      const ageSec = Math.max(0, Math.round((nowMs - (Number.isFinite(dtsMs) ? dtsMs : entry.observedAtMs)) / 1000));
-
-      out.push({
-        plate: record.plate,
-        routeId: record.routeId,
-        routeNo: record.routeNo,
-        varId: record.varId,
-        x,
-        z,
-        lat,
-        lng,
-        headingRad,
-        speedKmh: record.speedKmh,
-        nextStopName: record.nextStopName,
-        etaSec: Math.max(0, Math.round(record.etaSec - elapsedSec)),
-        dts: record.dts,
-        ageSec,
-      });
     }
 
     return out;

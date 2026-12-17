@@ -76,12 +76,15 @@ function buildCumDist(flatXZ) {
   return cum;
 }
 
-function projectOntoPolyline(flatXZ, cumDist, px, pz) {
+function projectOntoPolylineMonotonic(flatXZ, cumDist, px, pz, minMeters = 0) {
   const count = Math.floor(flatXZ.length / 2);
   if (count < 2) return 0;
   let bestDistSq = Infinity;
-  let bestAlong = 0;
+  let bestAlong = minMeters;
+  const searchFloor = Math.max(0, minMeters - 150);
+
   for (let i = 0; i < count - 1; i++) {
+    if (cumDist[i + 1] < searchFloor) continue;
     const ax = flatXZ[i * 2];
     const az = flatXZ[i * 2 + 1];
     const bx = flatXZ[(i + 1) * 2];
@@ -180,7 +183,7 @@ async function main() {
       }
       if (worldPts.length < 2) continue;
 
-      const simplified = simplifyWorld(worldPts, 9);
+      const simplified = simplifyWorld(worldPts, 2.5);
       const flatXZ = [];
       let minDistOriginSq = Infinity;
       for (const point of simplified) {
@@ -197,10 +200,12 @@ async function main() {
 
       const stopIds = [];
       const stopDistances = {};
+      let lastDistAlong = 0;
       for (let sIdx = 0; sIdx < stopsData.length; sIdx++) {
         const stop = stopsData[sIdx];
         const sw = latLngToWorld(stop.Lat, stop.Lng);
-        const distAlong = projectOntoPolyline(flatXZ, cumDist, sw.x, sw.z);
+        const distAlong = projectOntoPolylineMonotonic(flatXZ, cumDist, sw.x, sw.z, lastDistAlong);
+        lastDistAlong = Math.max(lastDistAlong, distAlong);
         stopIds.push(stop.StopId);
         stopDistances[stop.StopId] = distAlong;
 
