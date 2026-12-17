@@ -7,36 +7,29 @@ export interface CrucibleTextureDescriptor {
   wrapT?: number;
 }
 
-const CLAMP_TO_EDGE = 33071;
-
-export function loadImageTexture(url: string): Promise<CrucibleTextureDescriptor | null> {
-  return new Promise(resolveLoad => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const maxEdge = 2048;
-      const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-      const width = Math.max(1, Math.round((img.naturalWidth || 512) * scale));
-      const height = Math.max(1, Math.round((img.naturalHeight || 512) * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext('2d');
-      if (!context) {
-        resolveLoad(null);
-        return;
-      }
-      context.drawImage(img, 0, 0, width, height);
-      resolveLoad({
-        image: canvas,
-        colorSpace: 'srgb',
-        wrapS: CLAMP_TO_EDGE,
-        wrapT: CLAMP_TO_EDGE,
-      });
-    };
-    img.onerror = () => resolveLoad(null);
-    img.src = url;
-  });
+/**
+ * Generates a crisp tileable 256x256 architectural clay/paper micro-grain texture for the base ground plane.
+ * Stays razor-sharp at every zoom level without blurry satellite pixels.
+ */
+export function createClayGroundTexture(): CrucibleTextureDescriptor {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const fine = (hash2D(x * 0.91, y * 0.91) - 0.5) * 7;
+      const subtleWave = Math.sin(x * 0.049) * Math.cos(y * 0.049) * 2.5;
+      const baseValue = clampByte(242 + fine + subtleWave);
+      const pixelOffset = (y * size + x) * 4;
+      data[pixelOffset] = baseValue;
+      data[pixelOffset + 1] = clampByte(baseValue * 1.0);
+      data[pixelOffset + 2] = clampByte(baseValue * 1.01);
+      data[pixelOffset + 3] = 255;
+    }
+  }
+  return {
+    image: toCanvasImage(data, size),
+    colorSpace: 'srgb',
+  };
 }
 
 function toCanvasImage(data: Uint8Array, size: number): HTMLCanvasElement {

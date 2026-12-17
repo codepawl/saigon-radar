@@ -360,6 +360,78 @@ export function buildTexturedQuadGeometry(halfExtent: number, yElevation: number
   return { positions, normals, uvs, tangents, indices };
 }
 
+export interface LandZonePolygonInput {
+  xz: number[];
+  kind: number;
+}
+
+function landZonePalette(kind: number, seed: number): { color: RgbColor; yOffset: number } {
+  const jitter = (Math.sin(seed * 13.7) * 0.5 + 0.5) * 0.04 - 0.02;
+  if (kind === 0) {
+    // Botanical parks, lawns, and urban tree belts
+    return { color: [0.56 + jitter, 0.76 + jitter, 0.54 + jitter], yOffset: 0.018 };
+  }
+  if (kind === 1) {
+    // Pedestrian plazas, promenades, and civic squares
+    return { color: [0.92 + jitter * 0.5, 0.89 + jitter * 0.5, 0.83 + jitter * 0.5], yOffset: 0.014 };
+  }
+  if (kind === 2) {
+    // University campuses, hospitals, stadiums, institutional grounds
+    return { color: [0.83 + jitter * 0.5, 0.86 + jitter * 0.5, 0.84 + jitter * 0.5], yOffset: 0.010 };
+  }
+  if (kind === 4) {
+    // Open sand-clay lots (Thu Thiem / waterfront development)
+    return { color: [0.87 + jitter * 0.5, 0.84 + jitter * 0.5, 0.78 + jitter * 0.5], yOffset: 0.008 };
+  }
+  // Broad urban block pads (subtle figure-ground lift)
+  return { color: [0.88 + jitter * 0.4, 0.89 + jitter * 0.4, 0.91 + jitter * 0.4], yOffset: 0.005 };
+}
+
+/**
+ * Triangulates Overture Maps vector land_use & land_cover zones into one vertex-colored architectural clay mesh.
+ */
+export function buildLandZonesGeometry(zones: LandZonePolygonInput[], baseElevationY: number): CrucibleGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  for (let zoneIndex = 0; zoneIndex < zones.length; zoneIndex++) {
+    const zone = zones[zoneIndex];
+    if (zone.xz.length < 6) continue;
+    const { pointsXZ, triangles } = triangulateXZ(zone.xz);
+    const seed = zone.xz[0] * 0.41 + zone.xz[1] * 0.67 + zoneIndex * 0.03;
+    const style = landZonePalette(zone.kind, seed);
+    const elevationY = baseElevationY + style.yOffset;
+
+    for (let i = 0; i < triangles.length; i += 3) {
+      const i0 = triangles[i];
+      const i1 = triangles[i + 1];
+      const i2 = triangles[i + 2];
+      const base = positions.length / 3;
+      positions.push(
+        pointsXZ[i0 * 2], elevationY, pointsXZ[i0 * 2 + 1],
+        pointsXZ[i1 * 2], elevationY, pointsXZ[i1 * 2 + 1],
+        pointsXZ[i2 * 2], elevationY, pointsXZ[i2 * 2 + 1],
+      );
+      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      colors.push(
+        style.color[0], style.color[1], style.color[2],
+        style.color[0], style.color[1], style.color[2],
+        style.color[0], style.color[1], style.color[2],
+      );
+      indices.push(base, base + 1, base + 2);
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    colors: new Float32Array(colors),
+    indices: new Uint32Array(indices),
+  };
+}
+
 interface MeshBufferBuilder {
   positions: number[];
   normals: number[];

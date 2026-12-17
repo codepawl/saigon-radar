@@ -7,9 +7,9 @@ import { SaigonCameraRig } from './camera-rig.js';
 import { FleetInterpolator, type InterpolatedBus } from './fleet-interpolator.js';
 import {
   buildFlatPolygonsGeometry,
+  buildLandZonesGeometry,
   buildRibbonsGeometry,
   buildRoadNetworkGeometry,
-  buildTexturedQuadGeometry,
   createDetailedBusMeshes,
   createDetailedMetroMeshes,
   createTreeGeometry,
@@ -25,9 +25,9 @@ import {
 } from './landmarks.js';
 import {
   createBuildingFacadeTextures,
+  createClayGroundTexture,
   createRoadTextures,
   createWaterNormalTexture,
-  type CrucibleTextureDescriptor,
 } from './textures.js';
 
 export interface CityStaticData {
@@ -36,6 +36,7 @@ export interface CityStaticData {
   waterPolys: number[][];
   waterways: Array<{ kind: string; xz: number[] }>;
   parks?: number[][];
+  landZones?: Array<{ xz: number[]; k: number }>;
   treePoints?: number[];
   saigonRiverRibbon: number[];
 }
@@ -93,8 +94,8 @@ const MAX_METRO_SLOTS = 18;
 const MAX_TRAFFIC_SLOTS = 32;
 
 const Y_GROUND = 0.0;
-const Y_WATER = 0.020;
-const Y_PARK = 0.032;
+const Y_PARK = 0.020;
+const Y_WATER = 0.025;
 const Y_ROADS = 0.075;
 const Y_BRIDGES = 0.48;
 const Y_TRAFFIC = 0.125;
@@ -226,9 +227,8 @@ export class SaigonRadarScene {
   readonly cameraRig: SaigonCameraRig;
   readonly interpolator = new FleetInterpolator();
 
-  private outerGroundPart: ScenePart;
   private groundPart: ScenePart;
-  private hasGroundTexture: boolean;
+  private landZonesPart: ScenePart;
   private parksPart: ScenePart;
   private waterPart: ScenePart;
   private buildingWallsPart: ScenePart;
@@ -282,7 +282,6 @@ export class SaigonRadarScene {
     cityData: CityStaticData,
     ebmsData: EbmsStaticData,
     initialPreset = 'overview',
-    groundTexture: CrucibleTextureDescriptor | null = null,
   ) {
     this.cameraRig = new SaigonCameraRig(initialPreset);
     this.cameraRig.onUserInteraction = () => {
@@ -296,39 +295,39 @@ export class SaigonRadarScene {
     }
     this.interpolator.registerVariants(ebmsData.routes);
 
-    // Procedural PBR textures (building facades + night windows, road lane markings, water ripples)
+    // Procedural PBR textures (architectural clay ground, building facades + night windows, roads, water ripples)
+    const clayGroundTexture = createClayGroundTexture();
     const facadeTextures = createBuildingFacadeTextures();
     const roadTextures = createRoadTextures();
     const waterNormal = createWaterNormalTexture();
 
-    // Outer horizon skirt beneath the georeferenced Saigon aerial satellite ground quad
-    this.hasGroundTexture = Boolean(groundTexture);
-    const outerGroundGeom = buildFlatPolygonsGeometry([[-960, -960, 960, -960, 960, 960, -960, 960]], Y_GROUND - 0.025);
-    this.outerGroundPart = {
-      name: 'saigon-ground-horizon',
-      geometry: outerGroundGeom,
-      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.84, 0.85, 0.86], metallic: 0.0, roughness: 0.96, emission: 0 },
-      castShadow: false,
-      receiveShadow: true,
-      visible: true,
-    };
-
-    const groundGeom = buildTexturedQuadGeometry(640, Y_GROUND);
+    const groundGeom = buildFlatPolygonsGeometry([[-960, -960, 960, -960, 960, 960, -960, 960]], Y_GROUND, 0.14);
     this.groundPart = {
       name: 'saigon-ground',
       geometry: groundGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       material: {
-        color: groundTexture ? [0.98, 0.98, 0.97] : [0.84, 0.85, 0.86],
+        color: [0.89, 0.90, 0.91],
         metallic: 0.0,
-        roughness: 0.95,
+        roughness: 0.94,
         emission: 0,
-        ...(groundTexture ? { map: groundTexture } : {}),
+        map: clayGroundTexture,
       },
       castShadow: false,
       receiveShadow: true,
       visible: true,
+    };
+
+    const landZoneInputs = (cityData.landZones ?? []).map(zone => ({ xz: zone.xz, kind: zone.k }));
+    const landZonesGeom = buildLandZonesGeometry(landZoneInputs, Y_GROUND);
+    this.landZonesPart = {
+      name: 'saigon-land-zones',
+      geometry: landZonesGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: { color: [1.0, 1.0, 1.0], metallic: 0.0, roughness: 0.93, emission: 0 },
+      castShadow: false,
+      receiveShadow: true,
+      visible: landZonesGeom.indices.length > 0,
     };
 
     const parkPolys = cityData.parks && cityData.parks.length > 0 ? cityData.parks : [[0, 0, 0.1, 0, 0.1, 0.1]];
@@ -337,10 +336,10 @@ export class SaigonRadarScene {
       name: 'saigon-parks',
       geometry: parksGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.44, 0.70, 0.42], metallic: 0.0, roughness: 0.92, emission: 0 },
+      material: { color: [0.56, 0.76, 0.54], metallic: 0.0, roughness: 0.92, emission: 0 },
       castShadow: false,
       receiveShadow: true,
-      visible: true,
+      visible: landZonesGeom.indices.length === 0,
     };
 
     const waterPolys = cityData.waterPolys.slice();
@@ -988,8 +987,8 @@ export class SaigonRadarScene {
 
   private baseStaticParts(): ScenePart[] {
     return [
-      this.outerGroundPart,
       this.groundPart,
+      this.landZonesPart,
       this.parksPart,
       this.waterPart,
       this.buildingWallsPart,
@@ -1125,14 +1124,12 @@ export class SaigonRadarScene {
 
     const dirtyParts: ScenePart[] = [];
 
-    this.outerGroundPart.material.color = atmosphere.groundColor;
-    this.groundPart.material.color = this.hasGroundTexture
-      ? [
-          0.24 + 0.74 * atmosphere.daylight,
-          0.27 + 0.71 * atmosphere.daylight,
-          0.34 + 0.63 * atmosphere.daylight,
-        ]
-      : atmosphere.groundColor;
+    this.groundPart.material.color = atmosphere.groundColor;
+    this.landZonesPart.material.color = [
+      0.16 + 0.84 * atmosphere.daylight,
+      0.19 + 0.81 * atmosphere.daylight,
+      0.24 + 0.76 * atmosphere.daylight,
+    ];
     this.parksPart.material.color = atmosphere.parkColor;
     this.waterPart.material.color = atmosphere.waterColor;
     this.buildingWallsPart.material.color = atmosphere.buildingColor;
@@ -1151,8 +1148,8 @@ export class SaigonRadarScene {
     this.bridgesPart.material.color = atmosphere.roadColor;
     this.bridgesPart.material.emission = atmosphere.roadEmission;
     dirtyParts.push(
-      this.outerGroundPart,
       this.groundPart,
+      this.landZonesPart,
       this.parksPart,
       this.waterPart,
       this.buildingWallsPart,
