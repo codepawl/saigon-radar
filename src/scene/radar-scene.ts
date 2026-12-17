@@ -8,6 +8,7 @@ import { FleetInterpolator, type InterpolatedBus } from './fleet-interpolator.js
 import {
   buildFlatPolygonsGeometry,
   buildRibbonsGeometry,
+  buildTexturedQuadGeometry,
   createDetailedBusMeshes,
   createDetailedMetroMeshes,
   createTreeGeometry,
@@ -24,10 +25,11 @@ import {
   createBuildingFacadeTextures,
   createRoadTextures,
   createWaterNormalTexture,
+  type CrucibleTextureDescriptor,
 } from './textures.js';
 
 export interface CityStaticData {
-  buildings: Array<{ xz: number[]; h: number; k?: number }>;
+  buildings: Array<{ xz: number[]; h: number; k?: number; b?: number }>;
   roads: Array<{ kind: string; name: string; bridge?: number; xz: number[] }>;
   waterPolys: number[][];
   waterways: Array<{ kind: string; xz: number[] }>;
@@ -222,7 +224,9 @@ export class SaigonRadarScene {
   readonly cameraRig: SaigonCameraRig;
   readonly interpolator = new FleetInterpolator();
 
+  private outerGroundPart: ScenePart;
   private groundPart: ScenePart;
+  private hasGroundTexture: boolean;
   private parksPart: ScenePart;
   private waterPart: ScenePart;
   private buildingWallsPart: ScenePart;
@@ -234,6 +238,8 @@ export class SaigonRadarScene {
   private selectedRoutePart: ScenePart | null = null;
   private landmarkTags: LandmarkTag[];
   private waterPolyEntries: WaterPolyEntry[] = [];
+  private osmSegmentBoxes: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
+  private osmSegmentGrid = new Map<string, number[]>();
   private treeParts: ScenePart[] = [];
   private busBodyPool: ScenePart[] = [];
   private busTrimPool: ScenePart[] = [];
@@ -273,6 +279,7 @@ export class SaigonRadarScene {
     cityData: CityStaticData,
     ebmsData: EbmsStaticData,
     initialPreset = 'overview',
+    groundTexture: CrucibleTextureDescriptor | null = null,
   ) {
     this.cameraRig = new SaigonCameraRig(initialPreset);
     this.cameraRig.onUserInteraction = () => {
@@ -291,12 +298,31 @@ export class SaigonRadarScene {
     const roadTextures = createRoadTextures();
     const waterNormal = createWaterNormalTexture();
 
-    const groundGeom = buildFlatPolygonsGeometry([[-950, -950, 950, -950, 950, 950, -950, 950]], Y_GROUND);
+    // Outer horizon skirt beneath the georeferenced Saigon aerial satellite ground quad
+    this.hasGroundTexture = Boolean(groundTexture);
+    const outerGroundGeom = buildFlatPolygonsGeometry([[-960, -960, 960, -960, 960, 960, -960, 960]], Y_GROUND - 0.025);
+    this.outerGroundPart = {
+      name: 'saigon-ground-horizon',
+      geometry: outerGroundGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: { color: [0.84, 0.85, 0.86], metallic: 0.0, roughness: 0.96, emission: 0 },
+      castShadow: false,
+      receiveShadow: true,
+      visible: true,
+    };
+
+    const groundGeom = buildTexturedQuadGeometry(640, Y_GROUND);
     this.groundPart = {
       name: 'saigon-ground',
       geometry: groundGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.84, 0.85, 0.86], metallic: 0.0, roughness: 0.95, emission: 0 },
+      material: {
+        color: groundTexture ? [0.98, 0.98, 0.97] : [0.84, 0.85, 0.86],
+        metallic: 0.0,
+        roughness: 0.95,
+        emission: 0,
+        ...(groundTexture ? { map: groundTexture } : {}),
+      },
       castShadow: false,
       receiveShadow: true,
       visible: true,
@@ -354,7 +380,7 @@ export class SaigonRadarScene {
       .map(building => ({
         xz: building.xz,
         height: building.h,
-        baseY: 0,
+        baseY: building.b ?? 0,
         kind: building.k ?? 0,
       }));
     const splitBuildings = extrudeBuildingsSplitGeometry(buildingInputs);
@@ -447,16 +473,14 @@ export class SaigonRadarScene {
 
     // Index rendered OSM road segments into a spatial grid to detect unmapped terminal/outer bus corridors
     const ROAD_CELL_SIZE = 4.0;
-    const osmSegmentBoxes: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
-    const osmSegmentGrid = new Map<string, number[]>();
     for (const road of cityData.roads) {
       for (let i = 0; i + 3 < road.xz.length; i += 2) {
         const ax = road.xz[i];
         const az = road.xz[i + 1];
         const bx = road.xz[i + 2];
         const bz = road.xz[i + 3];
-        const segIndex = osmSegmentBoxes.length;
-        osmSegmentBoxes.push({ ax, az, bx, bz });
+        const segmentIndex = this.osmSegmentBoxes.length;
+        this.osmSegmentBoxes.push({ ax, az, bx, bz });
         const minCellX = Math.floor(Math.min(ax, bx) / ROAD_CELL_SIZE);
         const maxCellX = Math.floor(Math.max(ax, bx) / ROAD_CELL_SIZE);
         const minCellZ = Math.floor(Math.min(az, bz) / ROAD_CELL_SIZE);
@@ -464,33 +488,16 @@ export class SaigonRadarScene {
         for (let cx = minCellX; cx <= maxCellX; cx++) {
           for (let cz = minCellZ; cz <= maxCellZ; cz++) {
             const key = `${cx},${cz}`;
-            let bucket = osmSegmentGrid.get(key);
+            let bucket = this.osmSegmentGrid.get(key);
             if (!bucket) {
               bucket = [];
-              osmSegmentGrid.set(key, bucket);
+              this.osmSegmentGrid.set(key, bucket);
             }
-            bucket.push(segIndex);
+            bucket.push(segmentIndex);
           }
         }
       }
     }
-    const isCoveredByOsmRoad = (px: number, pz: number): boolean => {
-      const centerX = Math.floor(px / ROAD_CELL_SIZE);
-      const centerZ = Math.floor(pz / ROAD_CELL_SIZE);
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const bucket = osmSegmentGrid.get(`${centerX + dx},${centerZ + dz}`);
-          if (!bucket) continue;
-          for (const segIndex of bucket) {
-            const seg = osmSegmentBoxes[segIndex];
-            if (pointToSegmentDistSq(px, pz, seg.ax, seg.az, seg.bx, seg.bz) <= 1.8 * 1.8) {
-              return true;
-            }
-          }
-        }
-      }
-      return false;
-    };
 
     // Guaranteed paved asphalt beneath bus terminal driveways & outer HCMC bus corridors (excluding river & existing OSM roads)
     const busCorridorRibbons: Array<{ xz: number[]; width: number }> = [];
@@ -505,13 +512,13 @@ export class SaigonRadarScene {
           const bx = xz[i + 2];
           const bz = xz[i + 3];
           if (Math.abs(ax) > 900 || Math.abs(az) > 900 || Math.abs(bx) > 900 || Math.abs(bz) > 900) continue;
-          if (Math.hypot(bx - ax, bz - az) > 15) continue;
-          const mx = (ax + bx) * 0.5;
-          const mz = (az + bz) * 0.5;
-          if (this.isPointInWater(mx, mz) || isCoveredByOsmRoad(mx, mz)) continue;
-          const segKey = `${Math.round(ax)},${Math.round(az)}:${Math.round(bx)},${Math.round(bz)}`;
-          if (seenSegments.has(segKey)) continue;
-          seenSegments.add(segKey);
+          const midX = (ax + bx) * 0.5;
+          const midZ = (az + bz) * 0.5;
+          if (Math.hypot(bx - ax, bz - az) > 35) continue;
+          if (this.isPointInWater(midX, midZ) || this.isCoveredByOsmRoad(midX, midZ, 1.8)) continue;
+          const segmentKey = `${Math.round(ax)},${Math.round(az)}:${Math.round(bx)},${Math.round(bz)}`;
+          if (seenSegments.has(segmentKey)) continue;
+          seenSegments.add(segmentKey);
           busCorridorRibbons.push({ xz: [ax, az, bx, bz], width: 0.96 });
         }
       }
@@ -825,9 +832,9 @@ export class SaigonRadarScene {
     const found = this.activeBuses.find(bus => bus.plate === plate);
     if (found) {
       const route = this.routeById.get(found.routeId);
-      this.setSelectedRoute(found.routeId);
+      this.setSelectedRoute(found.routeId, false, found.varId);
       if (flyTo) {
-        this.cameraRig.flyToPoint(found.x, found.z, 15);
+        this.cameraRig.flyToPoint(found.x, found.z, 26, 0.88);
       }
       this.onSelect?.({ kind: 'bus', bus: found, routeName: route?.name || '' });
     }
@@ -840,7 +847,27 @@ export class SaigonRadarScene {
     }
   }
 
-  setSelectedRoute(routeId: number | null, flyTo = false): void {
+  private isCoveredByOsmRoad(px: number, pz: number, maxRadius = 1.8): boolean {
+    const ROAD_CELL_SIZE = 4.0;
+    const centerX = Math.floor(px / ROAD_CELL_SIZE);
+    const centerZ = Math.floor(pz / ROAD_CELL_SIZE);
+    const maxRadiusSq = maxRadius * maxRadius;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = this.osmSegmentGrid.get(`${centerX + dx},${centerZ + dz}`);
+        if (!bucket) continue;
+        for (const segmentIndex of bucket) {
+          const roadSegment = this.osmSegmentBoxes[segmentIndex];
+          if (pointToSegmentDistSq(px, pz, roadSegment.ax, roadSegment.az, roadSegment.bx, roadSegment.bz) <= maxRadiusSq) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  setSelectedRoute(routeId: number | null, flyTo = false, activeVarId?: number): void {
     this.selectedRouteId = routeId;
     if (this.selectedRoutePart) {
       this.selectedRoutePart.visible = false;
@@ -855,8 +882,44 @@ export class SaigonRadarScene {
     const route = this.routeById.get(routeId);
     if (!route || route.vars.length === 0) return;
 
-    const ribbons = route.vars.map(variant => ({ xz: variant.flatXZ, width: 0.82 }));
-    const geom = buildRibbonsGeometry(ribbons, Y_SELECTED_ROUTE);
+    const matchingVariants =
+      typeof activeVarId === 'number'
+        ? route.vars.filter(variant => variant.varId === activeVarId)
+        : [];
+    const displayVariants = matchingVariants.length > 0 ? matchingVariants : route.vars;
+
+    const ribbons: Array<{ xz: number[]; width: number }> = [];
+    for (const variant of displayVariants) {
+      const xz = variant.flatXZ;
+      let currentRun: number[] = [];
+      for (let i = 0; i + 3 < xz.length; i += 2) {
+        const ax = xz[i];
+        const az = xz[i + 1];
+        const bx = xz[i + 2];
+        const bz = xz[i + 3];
+        const segmentLength = Math.hypot(bx - ax, bz - az);
+        const midX = (ax + bx) * 0.5;
+        const midZ = (az + bz) * 0.5;
+        const isOffRoadShortcut = segmentLength > 16 && !this.isCoveredByOsmRoad(midX, midZ, 3.0);
+        if (isOffRoadShortcut) {
+          if (currentRun.length >= 4) {
+            ribbons.push({ xz: currentRun, width: 0.82 });
+          }
+          currentRun = [];
+          continue;
+        }
+        if (currentRun.length === 0) {
+          currentRun.push(ax, az, bx, bz);
+        } else {
+          currentRun.push(bx, bz);
+        }
+      }
+      if (currentRun.length >= 4) {
+        ribbons.push({ xz: currentRun, width: 0.82 });
+      }
+    }
+
+    const geom = buildRibbonsGeometry(ribbons.length > 0 ? ribbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }], Y_SELECTED_ROUTE);
     const color = routeColorFromNo(route.routeNo);
     this.selectedRoutePart = {
       name: `selected-route-${routeId}`,
@@ -904,6 +967,7 @@ export class SaigonRadarScene {
 
   private baseStaticParts(): ScenePart[] {
     return [
+      this.outerGroundPart,
       this.groundPart,
       this.parksPart,
       this.waterPart,
@@ -1039,7 +1103,14 @@ export class SaigonRadarScene {
 
     const dirtyParts: ScenePart[] = [];
 
-    this.groundPart.material.color = atmosphere.groundColor;
+    this.outerGroundPart.material.color = atmosphere.groundColor;
+    this.groundPart.material.color = this.hasGroundTexture
+      ? [
+          0.24 + 0.74 * atmosphere.daylight,
+          0.27 + 0.71 * atmosphere.daylight,
+          0.34 + 0.63 * atmosphere.daylight,
+        ]
+      : atmosphere.groundColor;
     this.parksPart.material.color = atmosphere.parkColor;
     this.waterPart.material.color = atmosphere.waterColor;
     this.buildingWallsPart.material.color = atmosphere.buildingColor;
@@ -1052,6 +1123,7 @@ export class SaigonRadarScene {
     this.bridgesPart.material.color = atmosphere.roadColor;
     this.bridgesPart.material.emission = atmosphere.roadEmission;
     dirtyParts.push(
+      this.outerGroundPart,
       this.groundPart,
       this.parksPart,
       this.waterPart,

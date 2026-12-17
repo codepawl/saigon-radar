@@ -112,10 +112,13 @@ export class SaigonCameraRig {
     return true;
   }
 
-  flyToPoint(x: number, z: number, distance = 58): void {
+  flyToPoint(x: number, z: number, distance = 58, targetPitch?: number): void {
     this.desired.target = [clamp(x, -750, 750), 1.5, clamp(z, -750, 750)];
     this.desired.distance = clamp(distance, 10, 520);
-    this.desired.pitch = clamp(this.desired.pitch, 0.25, 1.05);
+    this.desired.pitch =
+      typeof targetPitch === 'number'
+        ? clamp(targetPitch, 0.25, 1.35)
+        : clamp(this.desired.pitch, 0.25, 1.05);
   }
 
   zoomBy(factor: number): void {

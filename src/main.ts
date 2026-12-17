@@ -8,6 +8,7 @@ import {
   type EbmsStaticData,
   type SelectedEntity,
 } from './scene/radar-scene.js';
+import { loadImageTexture } from './scene/textures.js';
 import { renderInspector, type InspectorElements } from './ui/inspector.js';
 import { queryRadarSearch, type SearchMatch } from './ui/search.js';
 import { buildShareUrl, parseShareState } from './ui/share-state.js';
@@ -67,14 +68,15 @@ async function bootstrap(): Promise<void> {
 
   const initialState = parseShareState(window.location.search);
 
-  const [cityRes, ebmsRes] = await Promise.all([
+  const [cityRes, ebmsRes, groundTexture] = await Promise.all([
     fetch('/data/saigon-city.json'),
     fetch('/data/ebms-routes.json'),
+    loadImageTexture('/data/saigon-ground.jpg'),
   ]);
   const cityData = (await cityRes.json()) as CityStaticData;
   const ebmsData = (await ebmsRes.json()) as EbmsStaticData;
 
-  const scene = new SaigonRadarScene(canvas, cityData, ebmsData, initialState.presetId ?? 'overview');
+  const scene = new SaigonRadarScene(canvas, cityData, ebmsData, initialState.presetId ?? 'overview', groundTexture);
   scene.attachVisibilityPause();
 
   let currentSelection: SelectedEntity | null = null;

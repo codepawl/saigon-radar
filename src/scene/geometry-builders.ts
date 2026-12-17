@@ -328,6 +328,39 @@ export function buildFlatPolygonsGeometry(polygonsXZ: number[][], yElevation: nu
 }
 
 /**
+ * Builds an axis-aligned textured quad on XZ from -halfExtent to +halfExtent at yElevation.
+ * North (-Z) maps to v=0 (top row of raster) and East (+X) maps to u=1 (right column).
+ */
+export function buildTexturedQuadGeometry(halfExtent: number, yElevation: number): CrucibleGeometry {
+  const positions = new Float32Array([
+    -halfExtent, yElevation, -halfExtent,
+    halfExtent, yElevation, -halfExtent,
+    halfExtent, yElevation, halfExtent,
+    -halfExtent, yElevation, halfExtent,
+  ]);
+  const normals = new Float32Array([
+    0, 1, 0,
+    0, 1, 0,
+    0, 1, 0,
+    0, 1, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0,
+    1, 0,
+    1, 1,
+    0, 1,
+  ]);
+  const tangents = new Float32Array([
+    1, 0, 0, 1,
+    1, 0, 0, 1,
+    1, 0, 0, 1,
+    1, 0, 0, 1,
+  ]);
+  const indices = new Uint32Array([0, 2, 1, 0, 3, 2]);
+  return { positions, normals, uvs, tangents, indices };
+}
+
+/**
  * Builds flat road / river / route ribbons at a fixed Y elevation with continuous UVs.
  */
 export function buildRibbonsGeometry(

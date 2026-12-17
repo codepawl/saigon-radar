@@ -7,6 +7,38 @@ export interface CrucibleTextureDescriptor {
   wrapT?: number;
 }
 
+const CLAMP_TO_EDGE = 33071;
+
+export function loadImageTexture(url: string): Promise<CrucibleTextureDescriptor | null> {
+  return new Promise(resolveLoad => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const maxEdge = 2048;
+      const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const width = Math.max(1, Math.round((img.naturalWidth || 512) * scale));
+      const height = Math.max(1, Math.round((img.naturalHeight || 512) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        resolveLoad(null);
+        return;
+      }
+      context.drawImage(img, 0, 0, width, height);
+      resolveLoad({
+        image: canvas,
+        colorSpace: 'srgb',
+        wrapS: CLAMP_TO_EDGE,
+        wrapT: CLAMP_TO_EDGE,
+      });
+    };
+    img.onerror = () => resolveLoad(null);
+    img.src = url;
+  });
+}
+
 function toCanvasImage(data: Uint8Array, size: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;

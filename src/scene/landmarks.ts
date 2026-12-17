@@ -126,13 +126,25 @@ function makeCableMatrix(
 
 export const HERO_LANDMARK_EXCLUSIONS: ReadonlyArray<{ x: number; z: number; radius: number }> = [
   { ...latLngToWorld(10.7949, 106.7219), radius: 5.5 }, // Landmark 81
+  { ...latLngToWorld(10.7948, 106.7210), radius: 2.8 }, // Vinhomes Central 1
+  { ...latLngToWorld(10.7962, 106.7224), radius: 2.8 }, // Vinhomes Park 5
+  { ...latLngToWorld(10.7933, 106.7202), radius: 2.8 }, // Vinhomes Park 1
+  { ...latLngToWorld(10.7966, 106.7205), radius: 2.8 }, // Vinhomes Landmark Plus
+  { ...latLngToWorld(10.7938, 106.7233), radius: 2.8 }, // Vinhomes Aqua
+  { ...latLngToWorld(10.7924, 106.7222), radius: 2.8 }, // Vinhomes Central 4
   { ...latLngToWorld(10.7716, 106.7044), radius: 4.0 }, // Bitexco
   { ...latLngToWorld(10.7725, 106.6980), radius: 5.5 }, // Cho Ben Thanh
   { ...latLngToWorld(10.7798, 106.6990), radius: 4.5 }, // Nha tho Duc Ba
+  { ...latLngToWorld(10.7799, 106.6999), radius: 3.4 }, // Buu dien Trung tam Sai Gon
   { ...latLngToWorld(10.7758, 106.7059), radius: 3.8 }, // Vietcombank Tower
+  { ...latLngToWorld(10.7745, 106.7037), radius: 3.4 }, // Times Square Saigon
+  { ...latLngToWorld(10.7834, 106.7016), radius: 3.4 }, // Saigon Trade Center
   { ...latLngToWorld(10.7810, 106.7064), radius: 4.2 }, // Marina Central Tower
   { ...latLngToWorld(10.7731, 106.7008), radius: 4.5 }, // Saigon Centre
   { ...latLngToWorld(10.7766, 106.7010), radius: 4.2 }, // UBND TP.HCM
+  { ...latLngToWorld(10.7784, 106.7145), radius: 3.6 }, // Metropole Thu Thiem North
+  { ...latLngToWorld(10.7772, 106.7160), radius: 3.6 }, // Metropole Thu Thiem Crest
+  { ...latLngToWorld(10.7758, 106.7142), radius: 3.8 }, // Empire City Thu Thiem
 ];
 
 export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { parts: ScenePart[]; tagged: LandmarkTag[] } {
@@ -529,6 +541,72 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     [0.97, 0.91, 0.74],
     { roughness: 0.68, nightEmission: 0.85, nightEmissiveColor: [1.0, 0.86, 0.54] },
   );
+
+  // 10. Vinhomes Central Park skyline cluster flanking Landmark 81
+  const vinhomesTowers: Array<{ lat: number; lng: number; width: number; depth: number; height: number; yaw: number }> = [
+    { lat: 10.7948, lng: 106.7210, width: 3.4, depth: 2.0, height: 18.2, yaw: 0.42 },
+    { lat: 10.7962, lng: 106.7224, width: 3.2, depth: 2.0, height: 16.8, yaw: 0.38 },
+    { lat: 10.7933, lng: 106.7202, width: 3.0, depth: 1.9, height: 15.6, yaw: 0.45 },
+    { lat: 10.7966, lng: 106.7205, width: 3.1, depth: 1.9, height: 16.2, yaw: 0.40 },
+    { lat: 10.7938, lng: 106.7233, width: 3.3, depth: 2.1, height: 17.4, yaw: 0.32 },
+    { lat: 10.7924, lng: 106.7222, width: 2.9, depth: 1.9, height: 14.8, yaw: 0.44 },
+  ];
+  vinhomesTowers.forEach((tower, index) => {
+    const pos = latLngToWorld(tower.lat, tower.lng);
+    addFacadeTower(`vinhomes-tower-${index}`, pos.x, pos.z, tower.width, tower.height, tower.depth, tower.yaw, [0.80, 0.87, 0.94]);
+  });
+
+  // 11. Times Square Saigon (164m dual-slab twin glass landmark on Nguyen Hue / Dong Khoi)
+  const timesSquare = latLngToWorld(10.7745, 106.7037);
+  addFacadeTower('times-square-podium', timesSquare.x, timesSquare.z, 4.6, 3.6, 3.2, -0.58, [0.84, 0.86, 0.90]);
+  addFacadeTower('times-square-east', timesSquare.x + 0.85, timesSquare.z - 0.55, 2.0, 16.4, 2.4, -0.58, [0.70, 0.82, 0.93]);
+  addFacadeTower('times-square-west', timesSquare.x - 0.85, timesSquare.z + 0.55, 2.0, 15.2, 2.4, -0.58, [0.74, 0.84, 0.94]);
+
+  // 12. Saigon Trade Center (145m octagonal dual-rotated glass tower with lit facade + crown spire)
+  const stc = latLngToWorld(10.7834, 106.7016);
+  addFacadeTower('stc-tower', stc.x, stc.z, 3.0, 14.5, 3.0, 0.3, [0.66, 0.80, 0.88]);
+  addFacadeTower('stc-crown', stc.x, stc.z, 2.0, 16.0, 2.0, 1.08, [0.72, 0.84, 0.92]);
+  addPart(
+    'stc-spire',
+    unitCyl,
+    makeTransformMatrix(stc.x, 17.0, stc.z, 0.22, 2.4, 0.22),
+    [0.90, 0.92, 0.95],
+    { metallic: 0.6, roughness: 0.2, nightEmission: 1.4, nightEmissiveColor: [1.0, 0.45, 0.35] },
+  );
+
+  // 13. Buu dien Trung tam Sai Gon (Saigon Central Post Office beside Nha tho Duc Ba)
+  const postOffice = latLngToWorld(10.7799, 106.6999);
+  addPart(
+    'central-post-office-hall',
+    unitBox,
+    makeTransformMatrix(postOffice.x, 0.75, postOffice.z, 4.8, 1.5, 2.6, 0.72),
+    [0.94, 0.83, 0.56],
+    {
+      roughness: 0.76,
+      nightColor: [0.50, 0.42, 0.26],
+      nightEmission: 0.42,
+      nightEmissiveColor: [1.0, 0.84, 0.50],
+    },
+  );
+  addPart(
+    'central-post-office-vault',
+    unitCyl,
+    makeTransformMatrix(postOffice.x, 1.62, postOffice.z, 1.6, 0.55, 4.5, 0.72),
+    [0.66, 0.35, 0.26],
+    { roughness: 0.8, nightColor: [0.36, 0.20, 0.16] },
+  );
+
+  // 14. The Metropole Thu Thiem & Empire City waterfront blocks across Cau Ba Son
+  const thuThiemTowers: Array<{ lat: number; lng: number; width: number; depth: number; height: number; yaw: number }> = [
+    { lat: 10.7784, lng: 106.7145, width: 3.6, depth: 2.4, height: 11.8, yaw: -0.42 },
+    { lat: 10.7772, lng: 106.7160, width: 3.8, depth: 2.2, height: 13.4, yaw: -0.42 },
+    { lat: 10.7758, lng: 106.7142, width: 4.0, depth: 2.6, height: 14.6, yaw: -0.48 },
+    { lat: 10.7746, lng: 106.7155, width: 3.4, depth: 2.2, height: 12.2, yaw: -0.48 },
+  ];
+  thuThiemTowers.forEach((tower, index) => {
+    const pos = latLngToWorld(tower.lat, tower.lng);
+    addFacadeTower(`thuthiem-waterfront-${index}`, pos.x, pos.z, tower.width, tower.height, tower.depth, tower.yaw, [0.82, 0.88, 0.94]);
+  });
 
   return { parts, tagged };
 }
