@@ -1,0 +1,50 @@
+/* CodePawl Design System Tokens (sourced from ~/Documents/brand/theme/tokens.json) */
+:root {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --radius-media: 6px;
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-plate: 16px;
+  --radius-pill: 999px;
+
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: rgba(13, 13, 13, 0.04);
+  --surface-hover: rgba(13, 13, 13, 0.06);
+  --fg: #0d0d0d;
+  --muted: rgba(13, 13, 13, 0.60);
+  --subtle: rgba(13, 13, 13, 0.44);
+  --accent: #0d0d0d;
+  --action: #181818;
+  --action-fg: #ffffff;
+  --ok: #2e7d4f;
+  --warn: #b26a00;
+  --bad: #c0392b;
+  --line: rgba(13, 13, 13, 0.10);
+  --elevation: 0 2px 6px rgba(0, 0, 0, 0.04), 0 18px 40px rgba(0, 0, 0, 0.08);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] {
+  --bg: #111114;
+  --surface: #18181c;
+  --surface-2: rgba(255, 255, 255, 0.05);
+  --surface-hover: rgba(255, 255, 255, 0.09);
+  --fg: #ffffff;
+  --muted: rgba(255, 255, 255, 0.64);
+  --subtle: rgba(255, 255, 255, 0.44);
+  --accent: #ffffff;
+  --action: #ffffff;
+  --action-fg: #0d0d0d;
+  --ok: #5fc48a;
+  --warn: #f0b34a;
+  --bad: #ee7a6c;
+  --line: rgba(255, 255, 255, 0.12);
+  --elevation: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 44px rgba(0, 0, 0, 0.50);
+}

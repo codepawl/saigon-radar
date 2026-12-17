@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import { resolveSaigonAtmosphere } from '../src/scene/atmosphere.js';
+import { FleetInterpolator } from '../src/scene/fleet-interpolator.js';
+import {
+  ORIGIN_LAT,
+  ORIGIN_LNG,
+  buildCumulativeDistances,
+  latLngToWorld,
+  sampleFlatPolylineAtMeters,
+  worldToLatLng,
+} from '../src/shared/geo.js';
+import { computeMetroTrainsAtTime } from '../src/shared/metro.js';
+import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
+import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
+
+describe('geo projection & polyline sampling', () => {
+  it('round-trips District 1 origin and offsets accurately', () => {
+    const origin = latLngToWorld(ORIGIN_LAT, ORIGIN_LNG);
+    expect(origin.x).toBeCloseTo(0, 6);
+    expect(origin.z).toBeCloseTo(0, 6);
+
+    const landmark = latLngToWorld(10.7949, 106.7219);
+    expect(landmark.x).toBeGreaterThan(0); // East of origin
+    expect(landmark.z).toBeLessThan(0); // North of origin (-Z)
+
+    const back = worldToLatLng(landmark.x, landmark.z);
+    expect(back.lat).toBeCloseTo(10.7949, 4);
+    expect(back.lng).toBeCloseTo(106.7219, 4);
+  });
+
+  it('samples cumulative distances and heading along a polyline', () => {
+    const flatXZ = [0, 0, 10, 0, 10, -10];
+    const cum = buildCumulativeDistances(flatXZ);
+    expect(cum).toEqual([0, 100, 200]);
+
+    const midFirst = sampleFlatPolylineAtMeters(flatXZ, cum, 50);
+    expect(midFirst.x).toBeCloseTo(5, 5);
+    expect(midFirst.z).toBeCloseTo(0, 5);
+    expect(midFirst.headingRad).toBeCloseTo(0, 5);
+
+    const midSecond = sampleFlatPolylineAtMeters(flatXZ, cum, 150);
+    expect(midSecond.x).toBeCloseTo(10, 5);
+    expect(midSecond.z).toBeCloseTo(-5, 5);
+    expect(midSecond.headingRad).toBeCloseTo(Math.PI / 2, 5);
+  });
+});
+
+describe('EBMS live prediction projection & deduplication', () => {
+  it('projects remaining distance onto route polyline and deduplicates by plate', () => {
+    const cover: EbmsCoverData = {
+      shardCount: 1,
+      coverStopCount: 2,
+      shards: [[100, 200]],
+      variants: {
+        '1:1': {
+          routeNo: '01',
+          xz: [0, 0, 100, 0],
+          len: 1000,
+          stops: { '100': 500, '200': 900 },
+        },
+      },
+    };
+
+    const buses = parseShardPredictions(
+      [
+        {
+          stopId: 200,
+          data: [
+            {
+              r: 1,
+              rNo: '01',
+              v: 1,
+              s: 200,
+              sN: 'Bến xe Chợ Lớn',
+              arrs: [
+                { v: '50E61880', d: 600, s: 22, t: 100, dts: '2026-12-17T14:00:00+07:00' },
+              ],
+            },
+          ],
+        },
+        {
+          stopId: 100,
+          data: [
+            {
+              r: 1,
+              rNo: '01',
+              v: 1,
+              s: 100,
+              sN: 'Nguyễn Biểu',
+              arrs: [
+                { v: '50E61880', d: 150, s: 24, t: 25, dts: '2026-12-17T14:00:02+07:00' },
+              ],
+            },
+          ],
+        },
+      ],
+      cover,
+    );
+
+    expect(buses).toHaveLength(1);
+    expect(buses[0].plate).toBe('50E61880');
+    // Stop 100 is at 500m, remaining 150m -> 350m along route -> world x = 35
+    expect(buses[0].distAlongRoute).toBe(350);
+    expect(buses[0].x).toBeCloseTo(35, 1);
+    expect(buses[0].nextStopName).toBe('Nguyễn Biểu');
+
+    // Old telemetry (>10 min) is filtered when nowMs is provided
+    const filtered = parseShardPredictions(
+      [
+        {
+          stopId: 100,
+          data: [
+            {
+              r: 1,
+              rNo: '01',
+              v: 1,
+              s: 100,
+              sN: 'Nguyễn Biểu',
+              arrs: [{ v: '50E61880', d: 150, s: 24, t: 25, dts: '2026-12-17T13:30:00+07:00' }],
+            },
+          ],
+        },
+      ],
+      cover,
+      Date.parse('2026-12-17T14:00:00+07:00'),
+    );
+    expect(filtered).toHaveLength(0);
+  });
+});
+
+describe('Metro Line 1 timetable solver', () => {
+  it('produces active trains during daytime and zero trains after midnight', () => {
+    const noonVnMs = Date.UTC(2026, 11, 17, 5, 0, 0); // 12:00 UTC+7
+    const dayState = computeMetroTrainsAtTime(noonVnMs);
+    expect(dayState.operating).toBe(true);
+    expect(dayState.trains.length).toBeGreaterThan(2);
+    expect(dayState.trains[0].source).toBe('timetable');
+
+    const nightVnMs = Date.UTC(2026, 11, 17, 17, 30, 0); // 00:30 UTC+7
+    const nightState = computeMetroTrainsAtTime(nightVnMs);
+    expect(nightState.operating).toBe(false);
+    expect(nightState.trains).toHaveLength(0);
+  });
+});
+
+describe('Atmosphere and share URL state', () => {
+  it('switches UI theme between day and night cleanly', () => {
+    const day = resolveSaigonAtmosphere(13.5);
+    expect(day.uiTheme).toBe('light');
+    expect(day.daylight).toBeGreaterThan(0.8);
+
+    const night = resolveSaigonAtmosphere(21.5);
+    expect(night.uiTheme).toBe('dark');
+    expect(night.nightFactor).toBeGreaterThan(0.8);
+    expect(Array.isArray(night.environment.pointLights)).toBe(true);
+  });
+
+  it('round-trips share URL parameters', () => {
+    const url = buildShareUrl('https://radar.codepawl.com', '/', {
+      busPlate: '50E61880',
+      presetId: 'bason',
+      hour: 17.6,
+    });
+    const parsed = parseShareState(new URL(url).search);
+    expect(parsed).toEqual({
+      busPlate: '50E61880',
+      presetId: 'bason',
+      hour: 17.6,
+    });
+  });
+
+  it('interpolates fleet forward along registered route geometry', () => {
+    const interpolator = new FleetInterpolator();
+    interpolator.registerVariants([
+      {
+        routeId: 1,
+        routeNo: '01',
+        vars: [{ varId: 1, flatXZ: [0, 0, 100, 0], distanceMeters: 1000 }],
+      },
+    ]);
+    const t0 = Date.parse('2026-12-17T14:00:00+07:00');
+    interpolator.ingestShard(
+      [
+        {
+          plate: '50E00001',
+          routeId: 1,
+          routeNo: '01',
+          varId: 1,
+          x: 20,
+          z: 0,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 36, // 10 m/s
+          distAlongRoute: 200,
+          routeLength: 1000,
+          nextStopName: 'Bến Thành',
+          etaSec: 40,
+          dts: '2026-12-17T14:00:00+07:00',
+        },
+      ],
+      t0,
+    );
+    const sampled = interpolator.sampleAll(t0 + 10000);
+    expect(sampled[0].x).toBeGreaterThan(20);
+    expect(sampled[0].etaSec).toBe(30);
+  });
+});

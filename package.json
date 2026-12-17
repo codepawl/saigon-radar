@@ -1,0 +1,26 @@
+{
+  "name": "saigon-radar",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev:worker": "wrangler dev --port 8789",
+    "build": "tsc --noEmit && vite build",
+    "bake:ebms": "node scripts/fetch-ebms-static.mjs",
+    "bake:city": "node scripts/fetch-saigon-city.mjs",
+    "test": "vitest run",
+    "deploy:dry": "pnpm build && wrangler deploy --dry-run --outdir dist-worker"
+  },
+  "dependencies": {
+    "@codepawlhq/crucible": "^0.27.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261216.1",
+    "playwright-core": "^1.57.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.54.0"
+  }
+}
