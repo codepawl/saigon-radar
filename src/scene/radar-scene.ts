@@ -15,6 +15,7 @@ import {
 } from './geometry-builders.js';
 import {
   HERO_LANDMARK_EXCLUSIONS,
+  HERO_BRIDGE_SPANS,
   createSaigonLandmarks,
   type LandmarkTag,
   type ScenePart,
@@ -91,7 +92,7 @@ const Y_GROUND = 0.0;
 const Y_WATER = 0.020;
 const Y_PARK = 0.032;
 const Y_ROADS = 0.075;
-const Y_BRIDGES = 0.36;
+const Y_BRIDGES = 0.48;
 const Y_TRAFFIC = 0.125;
 const Y_SELECTED_ROUTE = 0.16;
 const Y_METRO_VIADUCT = 0.95;
@@ -134,19 +135,15 @@ function computePolygonBox(xz: number[]): WaterPolyEntry {
   return { xz, minX, maxX, minZ, maxZ };
 }
 
-const HERO_BRIDGE_DECKS: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> = (() => {
-  const basonA = latLngToWorld(10.7798, 106.7052);
-  const basonB = latLngToWorld(10.7829, 106.7134);
-  const tt1A = latLngToWorld(10.7897, 106.7160);
-  const tt1B = latLngToWorld(10.7852, 106.7222);
-  const sgA = latLngToWorld(10.7998, 106.7242);
-  const sgB = latLngToWorld(10.8004, 106.7318);
-  return [
-    { ax: basonA.x, az: basonA.z, bx: basonB.x, bz: basonB.z, yDeck: 1.56, halfWidth: 2.0 },
-    { ax: tt1A.x, az: tt1A.z, bx: tt1B.x, bz: tt1B.z, yDeck: 1.52, halfWidth: 2.0 },
-    { ax: sgA.x, az: sgA.z, bx: sgB.x, bz: sgB.z, yDeck: 1.57, halfWidth: 2.2 },
-  ];
-})();
+const HERO_BRIDGE_DECKS: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> =
+  HERO_BRIDGE_SPANS.map(span => ({
+    ax: span.start[0],
+    az: span.start[1],
+    bx: span.end[0],
+    bz: span.end[1],
+    yDeck: span.yDeck,
+    halfWidth: span.width * 1.15,
+  }));
 
 function pointToSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax;
@@ -401,16 +398,29 @@ export class SaigonRadarScene {
     for (const road of cityData.roads) {
       const width =
         road.kind === 'motorway' || road.kind === 'trunk'
-          ? 1.75
+          ? 1.85
           : road.kind === 'primary'
-          ? 1.25
+          ? 1.35
           : road.kind === 'secondary'
-          ? 0.88
+          ? 0.98
           : road.kind === 'tertiary'
-          ? 0.65
-          : 0.46;
+          ? 0.76
+          : 0.54;
       if (road.bridge) {
-        bridgeRibbons.push({ xz: road.xz, width });
+        for (let i = 0; i + 3 < road.xz.length; i += 2) {
+          const ax = road.xz[i];
+          const az = road.xz[i + 1];
+          const bx = road.xz[i + 2];
+          const bz = road.xz[i + 3];
+          const mx = (ax + bx) * 0.5;
+          const mz = (az + bz) * 0.5;
+          const nearHeroBridge = HERO_BRIDGE_DECKS.some(
+            deck => pointToSegmentDistSq(mx, mz, deck.ax, deck.az, deck.bx, deck.bz) <= 4.5 * 4.5,
+          );
+          if (!nearHeroBridge) {
+            bridgeRibbons.push({ xz: [ax, az, bx, bz], width });
+          }
+        }
       } else {
         groundRoadRibbons.push({ xz: road.xz, width });
       }
@@ -435,10 +445,58 @@ export class SaigonRadarScene {
       visible: true,
     };
 
-    // Guaranteed paved asphalt beneath bus terminal yards and outer HCMC bus corridors (excluding water spans)
+    // Index rendered OSM road segments into a spatial grid to detect unmapped terminal/outer bus corridors
+    const ROAD_CELL_SIZE = 4.0;
+    const osmSegmentBoxes: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
+    const osmSegmentGrid = new Map<string, number[]>();
+    for (const road of cityData.roads) {
+      for (let i = 0; i + 3 < road.xz.length; i += 2) {
+        const ax = road.xz[i];
+        const az = road.xz[i + 1];
+        const bx = road.xz[i + 2];
+        const bz = road.xz[i + 3];
+        const segIndex = osmSegmentBoxes.length;
+        osmSegmentBoxes.push({ ax, az, bx, bz });
+        const minCellX = Math.floor(Math.min(ax, bx) / ROAD_CELL_SIZE);
+        const maxCellX = Math.floor(Math.max(ax, bx) / ROAD_CELL_SIZE);
+        const minCellZ = Math.floor(Math.min(az, bz) / ROAD_CELL_SIZE);
+        const maxCellZ = Math.floor(Math.max(az, bz) / ROAD_CELL_SIZE);
+        for (let cx = minCellX; cx <= maxCellX; cx++) {
+          for (let cz = minCellZ; cz <= maxCellZ; cz++) {
+            const key = `${cx},${cz}`;
+            let bucket = osmSegmentGrid.get(key);
+            if (!bucket) {
+              bucket = [];
+              osmSegmentGrid.set(key, bucket);
+            }
+            bucket.push(segIndex);
+          }
+        }
+      }
+    }
+    const isCoveredByOsmRoad = (px: number, pz: number): boolean => {
+      const centerX = Math.floor(px / ROAD_CELL_SIZE);
+      const centerZ = Math.floor(pz / ROAD_CELL_SIZE);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = osmSegmentGrid.get(`${centerX + dx},${centerZ + dz}`);
+          if (!bucket) continue;
+          for (const segIndex of bucket) {
+            const seg = osmSegmentBoxes[segIndex];
+            if (pointToSegmentDistSq(px, pz, seg.ax, seg.az, seg.bx, seg.bz) <= 1.8 * 1.8) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    // Guaranteed paved asphalt beneath bus terminal driveways & outer HCMC bus corridors (excluding river & existing OSM roads)
     const busCorridorRibbons: Array<{ xz: number[]; width: number }> = [];
     const seenSegments = new Set<string>();
     for (const route of ebmsData.routes) {
+      if (/^SWB/i.test(route.routeNo)) continue;
       for (const variant of route.vars) {
         const xz = variant.flatXZ;
         for (let i = 0; i + 3 < xz.length; i += 2) {
@@ -447,13 +505,14 @@ export class SaigonRadarScene {
           const bx = xz[i + 2];
           const bz = xz[i + 3];
           if (Math.abs(ax) > 900 || Math.abs(az) > 900 || Math.abs(bx) > 900 || Math.abs(bz) > 900) continue;
+          if (Math.hypot(bx - ax, bz - az) > 15) continue;
           const mx = (ax + bx) * 0.5;
           const mz = (az + bz) * 0.5;
-          if (this.isPointInWater(mx, mz)) continue;
+          if (this.isPointInWater(mx, mz) || isCoveredByOsmRoad(mx, mz)) continue;
           const segKey = `${Math.round(ax)},${Math.round(az)}:${Math.round(bx)},${Math.round(bz)}`;
           if (seenSegments.has(segKey)) continue;
           seenSegments.add(segKey);
-          busCorridorRibbons.push({ xz: [ax, az, bx, bz], width: 0.88 });
+          busCorridorRibbons.push({ xz: [ax, az, bx, bz], width: 0.96 });
         }
       }
     }
@@ -484,7 +543,7 @@ export class SaigonRadarScene {
     const bridgesGeom = buildRibbonsGeometry(
       bridgeRibbons.length > 0 ? bridgeRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
       Y_BRIDGES,
-      0.24,
+      0.34,
       0.45,
     );
     this.bridgesPart = {
@@ -506,7 +565,18 @@ export class SaigonRadarScene {
     };
 
     const metroTrack = getMetroWorldTrack();
-    const viaductGeom = buildRibbonsGeometry([{ xz: metroTrack.flatXZ, width: 1.45 }], Y_METRO_VIADUCT, 0.35);
+    const baSonStation = metroTrack.stations.find(station => station.id === 'L1-03');
+    const vanThanhStation = metroTrack.stations.find(station => station.id === 'L1-04');
+    const elevatedFlatXZ: number[] = [];
+    if (baSonStation && vanThanhStation) {
+      const portalX = baSonStation.x + (vanThanhStation.x - baSonStation.x) * 0.52;
+      const portalZ = baSonStation.z + (vanThanhStation.z - baSonStation.z) * 0.52;
+      elevatedFlatXZ.push(portalX, portalZ);
+    }
+    for (const station of metroTrack.stations) {
+      if (station.elevated) elevatedFlatXZ.push(station.x, station.z);
+    }
+    const viaductGeom = buildRibbonsGeometry([{ xz: elevatedFlatXZ, width: 1.15 }], Y_METRO_VIADUCT, 0.35);
     this.metroViaductPart = {
       name: 'metro-line-1-viaduct',
       geometry: viaductGeom,
@@ -757,7 +827,7 @@ export class SaigonRadarScene {
       const route = this.routeById.get(found.routeId);
       this.setSelectedRoute(found.routeId);
       if (flyTo) {
-        this.cameraRig.flyToPoint(found.x, found.z, 20);
+        this.cameraRig.flyToPoint(found.x, found.z, 15);
       }
       this.onSelect?.({ kind: 'bus', bus: found, routeName: route?.name || '' });
     }
@@ -785,7 +855,7 @@ export class SaigonRadarScene {
     const route = this.routeById.get(routeId);
     if (!route || route.vars.length === 0) return;
 
-    const ribbons = route.vars.map(variant => ({ xz: variant.flatXZ, width: 1.55 }));
+    const ribbons = route.vars.map(variant => ({ xz: variant.flatXZ, width: 0.82 }));
     const geom = buildRibbonsGeometry(ribbons, Y_SELECTED_ROUTE);
     const color = routeColorFromNo(route.routeNo);
     this.selectedRoutePart = {
@@ -877,7 +947,7 @@ export class SaigonRadarScene {
       for (const bus of this.activeBuses) {
         const projected = projectToScreen(
           cameraFrame,
-          [bus.x, Y_BUS + 0.45, bus.z],
+          [bus.x, Y_BUS + 0.22, bus.z],
           rect.width,
           rect.height,
           { world: true },
@@ -896,7 +966,7 @@ export class SaigonRadarScene {
       for (const train of this.activeTrains) {
         const projected = projectToScreen(
           cameraFrame,
-          [train.x, Y_METRO_TRAIN + 0.45, train.z],
+          [train.x, Y_METRO_TRAIN + 0.30, train.z],
           rect.width,
           rect.height,
           { world: true },
@@ -1027,7 +1097,7 @@ export class SaigonRadarScene {
         if (this.followBusPlate && bus.plate === this.followBusPlate) {
           followBus = bus;
         }
-        const scale = isSelected ? 1.28 : 1.0;
+        const scale = isSelected ? 1.16 : 1.0;
         const baseColor = routeColorFromNo(bus.routeNo);
         const busY = this.resolveBusElevationY(bus.x, bus.z);
 
@@ -1068,8 +1138,9 @@ export class SaigonRadarScene {
       const headPart = this.metroHeadlightPool[i];
       const tailPart = this.metroTaillightPool[i];
 
-      if (i < trainCount) {
-        const train = this.activeTrains[i];
+      const train = i < trainCount ? this.activeTrains[i] : null;
+      // Hide trains while running inside the underground District 1 tunnel (Ben Thanh -> Rach Thi Nghe portal, progress < 0.175)
+      if (train && train.progress >= 0.175) {
         const isSelected = train.id === this.selectedMetroId;
         const scale = isSelected ? 1.18 : 1.0;
 

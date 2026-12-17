@@ -34,6 +34,20 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+function isTunnelRoadName(roadName) {
+  return /(^|\s)(hầm|ham\s+chui)\b|\btunnel\b/i.test(roadName || '');
+}
+
+function isRoadInsideSaigon(flatXZ) {
+  if (!Array.isArray(flatXZ) || flatXZ.length < 4) return false;
+  for (let i = 0; i + 1 < flatXZ.length; i += 2) {
+    if (Math.abs(flatXZ[i]) > 1000 || Math.abs(flatXZ[i + 1]) > 1000) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function polygonAreaMetersSq(worldPts) {
   let sum = 0;
   for (let i = 0; i < worldPts.length; i++) {
@@ -247,6 +261,33 @@ out skel qt;
     return !pointInAnyWaterPoly(canal.xz[midIdx], canal.xz[midIdx + 1], waterRecords);
   });
 
+  function segmentCrossesAnyWater(ax, az, bx, bz) {
+    const mx = (ax + bx) * 0.5;
+    const mz = (az + bz) * 0.5;
+    if (
+      pointInAnyWaterPoly(mx, mz, waterRecords) ||
+      pointInAnyWaterPoly(ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75, waterRecords) ||
+      pointInAnyWaterPoly(ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25, waterRecords)
+    ) {
+      return true;
+    }
+    for (const canal of waterways) {
+      const cxz = canal.xz;
+      for (let k = 0; k + 3 < cxz.length; k += 2) {
+        const cx1 = cxz[k];
+        const cz1 = cxz[k + 1];
+        const cx2 = cxz[k + 2];
+        const cz2 = cxz[k + 3];
+        const d1 = (bx - ax) * (cz1 - az) - (bz - az) * (cx1 - ax);
+        const d2 = (bx - ax) * (cz2 - az) - (bz - az) * (cx2 - ax);
+        const d3 = (cx2 - cx1) * (az - cz1) - (cz2 - cz1) * (ax - cx1);
+        const d4 = (cx2 - cx1) * (bz - cz1) - (cz2 - cz1) * (bx - cx1);
+        if (d1 * d2 < 0 && d3 * d4 < 0) return true;
+      }
+    }
+    return false;
+  }
+
   // Query Overpass for complete roads (including inner residential lanes), with fallback to existing roads if Overpass is unreachable.
   let roads = existing?.roads ?? [];
   let autoBridged = 0;
@@ -273,6 +314,8 @@ out skel qt;
       if (element.type !== 'way' || !Array.isArray(element.nodes) || element.nodes.length < 2) continue;
       const tags = element.tags || {};
       if (!tags.highway) continue;
+      if (tags.tunnel && tags.tunnel !== 'no') continue;
+      if (tags.layer && Number.parseFloat(String(tags.layer)) < 0) continue;
       const worldPts = [];
       for (const nodeId of element.nodes) {
         const node = roadNodes.get(nodeId);
@@ -300,7 +343,8 @@ out skel qt;
     console.warn(`Road query failed (${error.message}), refining existing ${roads.length} roads.`);
   }
 
-  // Split or flag every road crossing waterPolys so ZERO non-bridge segment lies inside water!
+  // Strip tunnels and out-of-Saigon roads from both fresh and cached sets, then split bridge spans over water.
+  roads = roads.filter(road => !isTunnelRoadName(road.name) && isRoadInsideSaigon(road.xz));
   const refinedRoads = [];
   for (const road of roads) {
     if (road.bridge) {
@@ -318,10 +362,7 @@ out skel qt;
       const bz = xz[i + 3];
       const mx = (ax + bx) * 0.5;
       const mz = (az + bz) * 0.5;
-      const segCrossesWater =
-        pointInAnyWaterPoly(mx, mz, waterRecords) ||
-        pointInAnyWaterPoly(ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75, waterRecords) ||
-        pointInAnyWaterPoly(ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25, waterRecords);
+      const segCrossesWater = segmentCrossesAnyWater(ax, az, bx, bz);
       if (segCrossesWater) autoBridged++;
 
       if (currentIsBridge === null) {

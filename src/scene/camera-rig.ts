@@ -8,7 +8,7 @@ export interface CameraPreset {
 }
 
 const Q1_CENTER = latLngToWorld(10.7745, 106.7010);
-const BASON_CENTER = latLngToWorld(10.7815, 106.7094);
+const BASON_CENTER = latLngToWorld(10.7796, 106.7100);
 const L81_CENTER = latLngToWorld(10.7949, 106.7219);
 const CHOLON_CENTER = latLngToWorld(10.7525, 106.6635);
 
@@ -28,8 +28,8 @@ export const CAMERA_PRESETS: readonly CameraPreset[] = [
   {
     id: 'bason',
     label: 'Cầu Ba Son',
-    eye: [BASON_CENTER.x - 42, 26, BASON_CENTER.z + 48],
-    target: [BASON_CENTER.x + 4, 3, BASON_CENTER.z],
+    eye: [BASON_CENTER.x - 46, 28, BASON_CENTER.z + 52],
+    target: [BASON_CENTER.x, 3, BASON_CENTER.z],
   },
   {
     id: 'landmark81',
@@ -114,7 +114,7 @@ export class SaigonCameraRig {
 
   flyToPoint(x: number, z: number, distance = 58): void {
     this.desired.target = [clamp(x, -750, 750), 1.5, clamp(z, -750, 750)];
-    this.desired.distance = clamp(distance, 12, 520);
+    this.desired.distance = clamp(distance, 10, 520);
     this.desired.pitch = clamp(this.desired.pitch, 0.25, 1.05);
   }
 

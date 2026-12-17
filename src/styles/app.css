@@ -521,6 +521,11 @@ body {
   .search-row {
     width: 100%;
     min-width: 0;
+    flex: 0 0 auto;
+  }
+
+  .search-box-wrap {
+    flex: 1 1 auto;
   }
 
   .mobile-brand-chip {

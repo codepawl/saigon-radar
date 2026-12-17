@@ -600,8 +600,22 @@ export interface VehicleMeshSet {
 }
 
 /**
+ * Uniformly scales all vertex positions in a Crucible geometry while keeping y = 0 ground contact intact.
+ */
+function scaleGeometryUniform(geometry: CrucibleGeometry, factor: number): CrucibleGeometry {
+  const scaledPositions = new Float32Array(geometry.positions.length);
+  for (let i = 0; i < geometry.positions.length; i++) {
+    scaledPositions[i] = geometry.positions[i] * factor;
+  }
+  return {
+    ...geometry,
+    positions: scaledPositions,
+  };
+}
+
+/**
  * Builds a detailed multi-part 3D city bus oriented along +X with wheels resting on y = 0.
- * Dimensions: ~2.60 long x 0.94 wide x 0.98 tall (world units, crisp at city & street close-ups).
+ * Scaled dimensions: ~1.14 long x 0.41 wide x 0.43 tall (world units, proportional inside road lanes).
  */
 export function createDetailedBusMeshes(): VehicleMeshSet {
   const bodyPos: number[] = [];
@@ -681,31 +695,32 @@ export function createDetailedBusMeshes(): VehicleMeshSet {
   appendColoredBox(tailPos, tailNorm, tailCol, tailIdx, -1.29, 0.34, 0.34, 0.04, 0.08, 0.12, TAIL_RED);
   appendColoredBox(tailPos, tailNorm, tailCol, tailIdx, -1.29, 0.34, -0.34, 0.04, 0.08, 0.12, TAIL_RED);
 
+  const BUS_GEOMETRY_SCALE = 0.44;
   return {
-    body: {
+    body: scaleGeometryUniform({
       positions: new Float32Array(bodyPos),
       normals: new Float32Array(bodyNorm),
       colors: new Float32Array(bodyCol),
       indices: new Uint32Array(bodyIdx),
-    },
-    trim: {
+    }, BUS_GEOMETRY_SCALE),
+    trim: scaleGeometryUniform({
       positions: new Float32Array(trimPos),
       normals: new Float32Array(trimNorm),
       colors: new Float32Array(trimCol),
       indices: new Uint32Array(trimIdx),
-    },
-    headlights: {
+    }, BUS_GEOMETRY_SCALE),
+    headlights: scaleGeometryUniform({
       positions: new Float32Array(headPos),
       normals: new Float32Array(headNorm),
       colors: new Float32Array(headCol),
       indices: new Uint32Array(headIdx),
-    },
-    taillights: {
+    }, BUS_GEOMETRY_SCALE),
+    taillights: scaleGeometryUniform({
       positions: new Float32Array(tailPos),
       normals: new Float32Array(tailNorm),
       colors: new Float32Array(tailCol),
       indices: new Uint32Array(tailIdx),
-    },
+    }, BUS_GEOMETRY_SCALE),
   };
 }
 
@@ -774,31 +789,32 @@ export function createDetailedMetroMeshes(): VehicleMeshSet {
   appendColoredBox(tailPos, tailNorm, tailCol, tailIdx, -3.79, 0.28, 0.30, 0.05, 0.08, 0.14, [1.0, 0.18, 0.14]);
   appendColoredBox(tailPos, tailNorm, tailCol, tailIdx, -3.79, 0.28, -0.30, 0.05, 0.08, 0.14, [1.0, 0.18, 0.14]);
 
+  const METRO_GEOMETRY_SCALE = 0.68;
   return {
-    body: {
+    body: scaleGeometryUniform({
       positions: new Float32Array(bodyPos),
       normals: new Float32Array(bodyNorm),
       colors: new Float32Array(bodyCol),
       indices: new Uint32Array(bodyIdx),
-    },
-    trim: {
+    }, METRO_GEOMETRY_SCALE),
+    trim: scaleGeometryUniform({
       positions: new Float32Array(trimPos),
       normals: new Float32Array(trimNorm),
       colors: new Float32Array(trimCol),
       indices: new Uint32Array(trimIdx),
-    },
-    headlights: {
+    }, METRO_GEOMETRY_SCALE),
+    headlights: scaleGeometryUniform({
       positions: new Float32Array(headPos),
       normals: new Float32Array(headNorm),
       colors: new Float32Array(headCol),
       indices: new Uint32Array(headIdx),
-    },
-    taillights: {
+    }, METRO_GEOMETRY_SCALE),
+    taillights: scaleGeometryUniform({
       positions: new Float32Array(tailPos),
       normals: new Float32Array(tailNorm),
       colors: new Float32Array(tailCol),
       indices: new Uint32Array(tailIdx),
-    },
+    }, METRO_GEOMETRY_SCALE),
   };
 }
 

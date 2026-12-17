@@ -32,6 +32,44 @@ export interface LandmarkTag {
   nightEmissiveColor: [number, number, number];
 }
 
+export interface HeroBridgeSpan {
+  id: string;
+  start: readonly [number, number];
+  end: readonly [number, number];
+  pylon?: readonly [number, number];
+  width: number;
+  deckHeight: number;
+  yDeck: number;
+}
+
+export const HERO_BRIDGE_SPANS: readonly HeroBridgeSpan[] = [
+  {
+    id: 'bason',
+    start: [71.9, -46.8],
+    end: [127.4, -14.4],
+    pylon: [101.0, -29.8],
+    width: 2.3,
+    deckHeight: 1.38,
+    yDeck: 1.56,
+  },
+  {
+    id: 'thuthiem1',
+    start: [173.2, -132.5],
+    end: [211.7, -59.5],
+    width: 2.3,
+    deckHeight: 1.35,
+    yDeck: 1.52,
+  },
+  {
+    id: 'saigon-bridge',
+    start: [235.0, -234.0],
+    end: [338.5, -253.5],
+    width: 2.8,
+    deckHeight: 1.40,
+    yDeck: 1.57,
+  },
+];
+
 function makeTransformMatrix(
   tx: number,
   ty: number,
@@ -282,9 +320,10 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     { metallic: 0.6, roughness: 0.3 },
   );
 
-  // 3. Cau Ba Son (Thu Thiem 2 cable-stayed bridge with leaning pylon + stay cables + piers)
-  const basonStart = latLngToWorld(10.7798, 106.7052);
-  const basonEnd = latLngToWorld(10.7829, 106.7134);
+  // 3. Cau Ba Son (Thu Thiem 2 cable-stayed bridge aligned to exact OSM bridge span)
+  const basonSpan = HERO_BRIDGE_SPANS[0];
+  const basonStart = { x: basonSpan.start[0], z: basonSpan.start[1] };
+  const basonEnd = { x: basonSpan.end[0], z: basonSpan.end[1] };
   const bridgeCenterX = (basonStart.x + basonEnd.x) * 0.5;
   const bridgeCenterZ = (basonStart.z + basonEnd.z) * 0.5;
   const bridgeDx = basonEnd.x - basonStart.x;
@@ -295,7 +334,7 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
   addPart(
     'bason-deck',
     unitBox,
-    makeTransformMatrix(bridgeCenterX, 1.38, bridgeCenterZ, bridgeLen, 0.34, 2.0, bridgeYaw),
+    makeTransformMatrix(bridgeCenterX, basonSpan.deckHeight, bridgeCenterZ, bridgeLen, 0.34, basonSpan.width, bridgeYaw),
     [0.82, 0.84, 0.87],
     {
       metallic: 0.15,
@@ -305,7 +344,7 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
       nightEmissiveColor: [0.95, 0.82, 0.56],
     },
   );
-  const pylon = latLngToWorld(10.7815, 106.7094);
+  const pylon = { x: basonSpan.pylon![0], z: basonSpan.pylon![1] };
   const pylonTopX = pylon.x + Math.cos(bridgeYaw) * 2.1;
   const pylonTopZ = pylon.z - Math.sin(bridgeYaw) * 2.1;
   addPart(
@@ -350,14 +389,10 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     );
   }
 
-  // 4. Cau Thu Thiem 1 & Cau Sai Gon river bridges
-  const bridges: Array<{ id: string; start: [number, number]; end: [number, number]; width: number; height: number }> = [
-    { id: 'thuthiem1', start: [10.7897, 106.7160], end: [10.7852, 106.7222], width: 2.2, height: 1.35 },
-    { id: 'saigon-bridge', start: [10.7998, 106.7242], end: [10.8004, 106.7318], width: 2.6, height: 1.4 },
-  ];
-  for (const bridge of bridges) {
-    const startW = latLngToWorld(bridge.start[0], bridge.start[1]);
-    const endW = latLngToWorld(bridge.end[0], bridge.end[1]);
+  // 4. Cau Thu Thiem 1 & Cau Sai Gon river bridges aligned to exact OSM spans
+  for (const bridge of HERO_BRIDGE_SPANS.slice(1)) {
+    const startW = { x: bridge.start[0], z: bridge.start[1] };
+    const endW = { x: bridge.end[0], z: bridge.end[1] };
     const dx = endW.x - startW.x;
     const dz = endW.z - startW.z;
     const len = Math.hypot(dx, dz);
@@ -365,7 +400,7 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     addPart(
       `bridge-${bridge.id}`,
       unitBox,
-      makeTransformMatrix((startW.x + endW.x) * 0.5, bridge.height, (startW.z + endW.z) * 0.5, len, 0.32, bridge.width, yaw),
+      makeTransformMatrix((startW.x + endW.x) * 0.5, bridge.deckHeight, (startW.z + endW.z) * 0.5, len, 0.32, bridge.width, yaw),
       [0.78, 0.80, 0.84],
       {
         metallic: 0.05,
@@ -379,7 +414,7 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
       addPart(
         `bridge-${bridge.id}-pier-${frac}`,
         unitBox,
-        makeTransformMatrix(startW.x + dx * frac, bridge.height * 0.5, startW.z + dz * frac, 0.8, bridge.height, bridge.width * 0.85, yaw),
+        makeTransformMatrix(startW.x + dx * frac, bridge.deckHeight * 0.5, startW.z + dz * frac, 0.8, bridge.deckHeight, bridge.width * 0.85, yaw),
         [0.70, 0.72, 0.75],
         { castShadow: false },
       );

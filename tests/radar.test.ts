@@ -301,11 +301,11 @@ describe('Atmosphere and share URL state', () => {
     );
     const sampled = interpolator.sampleAll(t0);
     expect(sampled).toHaveLength(2);
-    // Separated by ~2.8 world units (28m) along +X road axis while staying on the 2.2m right lane (z ~ 0.22)
+    // Separated by ~1.6 world units (16m) along +X road axis while staying on the 1.6m right lane (z ~ 0.16)
     const gapX = Math.abs(sampled[0].x - sampled[1].x);
-    expect(gapX).toBeCloseTo(2.8, 1);
-    expect(sampled[0].z).toBeCloseTo(0.22, 2);
-    expect(sampled[1].z).toBeCloseTo(0.22, 2);
+    expect(gapX).toBeCloseTo(1.6, 1);
+    expect(sampled[0].z).toBeCloseTo(0.16, 2);
+    expect(sampled[1].z).toBeCloseTo(0.16, 2);
   });
 
   it('supports zoomBy, toggleTiltMode, and resetNorth on SaigonCameraRig', () => {

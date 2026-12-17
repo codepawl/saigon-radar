@@ -31,8 +31,8 @@ interface TrackedBusState {
   baseDistMeters: number;
 }
 
-const MIN_CONVOY_GAP_METERS = 28;
-const RIGHT_LANE_OFFSET_WORLD = 0.22; // 2.2m right of centerline (stays strictly inside asphalt lane)
+const MIN_CONVOY_GAP_METERS = 16;
+const RIGHT_LANE_OFFSET_WORLD = 0.16; // 1.6m right of centerline (stays strictly inside paved lane for 0.41-wide bus)
 
 export class FleetInterpolator {
   private tracked = new Map<string, TrackedBusState>();
