@@ -1,6 +1,7 @@
 export interface RadarShareState {
   busPlate?: string;
   routeNo?: string;
+  stopId?: number;
   presetId?: string;
   hour?: number;
 }
@@ -14,6 +15,14 @@ export function parseShareState(search: string): RadarShareState {
 
   const route = params.get('route')?.trim();
   if (route) out.routeNo = route;
+
+  const rawStop = params.get('stop')?.trim();
+  if (rawStop) {
+    const parsedStop = Number.parseInt(rawStop, 10);
+    if (Number.isInteger(parsedStop) && parsedStop > 0) {
+      out.stopId = parsedStop;
+    }
+  }
 
   const preset = params.get('preset')?.trim();
   if (preset) out.presetId = preset;
@@ -33,6 +42,9 @@ export function buildShareUrl(origin: string, pathname: string, state: RadarShar
   const params = new URLSearchParams();
   if (state.busPlate) params.set('bus', state.busPlate);
   if (state.routeNo) params.set('route', state.routeNo);
+  if (typeof state.stopId === 'number' && Number.isInteger(state.stopId) && state.stopId > 0) {
+    params.set('stop', String(state.stopId));
+  }
   if (state.presetId) params.set('preset', state.presetId);
   if (typeof state.hour === 'number' && Number.isFinite(state.hour)) {
     params.set('hour', state.hour.toFixed(1));

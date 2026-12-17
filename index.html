@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="vi" data-theme="light">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Saigon Radar | Crucible 3D Live Traffic</title>
+    <title>Saigon Radar | Crucible Live Transit &amp; Traffic</title>
     <meta
       name="description"
-      content="Radar 3D giao thông TP.HCM theo thời gian thực dựng bằng Crucible: lưu lượng đường bộ, xe buýt live từ Sở GTVT và Metro số 1."
+      content="Real-time Ho Chi Minh City transit and traffic radar built with Crucible: live municipal buses, Metro Line 1, stop arrival boards, and 3D street view."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -20,157 +20,354 @@
   </head>
   <body>
     <div id="app" class="radar-shell">
-      <canvas id="radar-canvas" class="radar-canvas" aria-label="Bản đồ 3D giao thông TP.HCM"></canvas>
-      <div id="radar-indicators" class="radar-indicators" aria-label="Điểm đánh dấu giao thông trực tiếp"></div>
+      <canvas id="radar-2d-canvas" class="radar-canvas radar-2d-canvas" aria-label="Ho Chi Minh City 2D transit radar map"></canvas>
+      <canvas id="radar-canvas" class="radar-canvas radar-3d-canvas" hidden aria-label="Ho Chi Minh City Crucible 3D view"></canvas>
 
-      <header class="hud-top">
-        <div class="hud-brand-panel">
-          <a class="brand-lockup" href="https://crucible.codepawl.com" target="_blank" rel="noopener">
-            <svg viewBox="0 0 64 64" width="18" height="18" fill="currentColor" aria-hidden="true" class="brand-mark">
-              <path fill-rule="evenodd" d="M 9 29 H 55 L 46.5 55 H 17.5 Z M 19.6 36.5 L 23.8 47.8 H 40.2 L 44.4 36.5 Z" />
-              <path d="M 32 7 L 39.5 11.3 V 19.7 L 32 24 L 24.5 19.7 V 11.3 Z" />
-            </svg>
-            <span class="brand-wordmark">saigon radar</span>
-          </a>
-          <div class="telemetry-row" id="telemetry-line">Đang đồng bộ giao thông...</div>
-        </div>
-
-        <div class="hud-controls-panel">
-          <div class="search-row">
-            <a class="mobile-brand-chip" href="https://crucible.codepawl.com" target="_blank" rel="noopener" aria-label="Saigon Radar bởi Crucible">
-              <svg viewBox="0 0 64 64" width="18" height="18" fill="currentColor" aria-hidden="true" class="brand-mark">
-                <path fill-rule="evenodd" d="M 9 29 H 55 L 46.5 55 H 17.5 Z M 19.6 36.5 L 23.8 47.8 H 40.2 L 44.4 36.5 Z" />
-                <path d="M 32 7 L 39.5 11.3 V 19.7 L 32 24 L 24.5 19.7 V 11.3 Z" />
+      <!-- Mode 1: 2D Tactical Radar Overview Chrome -->
+      <div id="radar-chrome" class="radar-chrome">
+        <header class="radar-top-bar">
+          <div class="top-right-pills">
+            <button
+              type="button"
+              id="clock-pill"
+              class="glass-pill clock-pill"
+              aria-expanded="false"
+              aria-controls="timeline-bar"
+              aria-label="Ho Chi Minh City time and 24h replay timeline"
+              title="Open 24h replay timeline"
+            >
+              <svg viewBox="0 0 20 20" width="18" height="18" class="clock-pie-svg" aria-hidden="true">
+                <circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path id="clock-pie-wedge" d="M10 10 L10 3 A7 7 0 0 1 17 10 Z" fill="currentColor" />
               </svg>
-            </a>
-            <div class="search-box-wrap">
-              <input
-                id="radar-search"
-                class="search-input"
-                type="search"
-                placeholder="Tìm tuyến (01, 152), trạm, biển số..."
-                autocomplete="off"
-                aria-label="Tìm tuyến xe buýt, trạm dừng hoặc biển số xe"
-              />
-              <div id="search-results" class="search-results" hidden></div>
+              <span id="clock-text">THU --:--</span>
+            </button>
+            <div class="layers-anchor">
+              <button
+                type="button"
+                id="region-toggle-btn"
+                class="glass-pill region-toggle-btn"
+                aria-expanded="false"
+                aria-controls="region-popover"
+                aria-label="Jump to HCMC region"
+                title="Jump to region"
+              >
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="3,6 8,4 12,6 17,4 17,14 12,16 8,14 3,16" />
+                  <line x1="8" y1="4" x2="8" y2="14" />
+                  <line x1="12" y1="6" x2="12" y2="16" />
+                </svg>
+                <span class="region-btn-label">Regions</span>
+              </button>
+              <div id="region-popover" class="layers-popover" hidden role="menu" aria-label="Select HCMC region">
+                <button type="button" class="layer-chip" data-region="toan-tphcm">Greater HCMC</button>
+                <button type="button" class="layer-chip is-active" data-region="trung-tam">Central</button>
+                <button type="button" class="layer-chip" data-region="thu-duc">Thu Duc City</button>
+                <button type="button" class="layer-chip" data-region="binh-duong">Binh Duong</button>
+                <button type="button" class="layer-chip" data-region="vung-tau">Vung Tau</button>
+                <button type="button" class="layer-chip" data-region="cu-chi">Cu Chi</button>
+                <button type="button" class="layer-chip" data-region="can-gio">Can Gio</button>
+              </div>
+            </div>
+            <div class="layers-anchor">
+              <button
+                type="button"
+                id="layers-toggle-btn"
+                class="glass-icon-btn"
+                aria-expanded="false"
+                aria-controls="layers-popover"
+                aria-label="Map layer filters"
+                title="Map layer filters"
+              >
+                <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="10,3 18,7.5 10,12 2,7.5" />
+                  <polyline points="2,11.5 10,16 18,11.5" />
+                </svg>
+              </button>
+              <div id="layers-popover" class="layers-popover" hidden role="group" aria-label="Visible map layers">
+                <button type="button" class="layer-chip is-active" data-layer="buses" aria-pressed="true">Live Buses</button>
+                <button type="button" class="layer-chip is-active" data-layer="stops" aria-pressed="true">Bus Stops</button>
+                <button type="button" class="layer-chip is-active" data-layer="metro" aria-pressed="true">Metro Line 1</button>
+                <button type="button" class="layer-chip is-active" data-layer="traffic" aria-pressed="true">Congestion</button>
+              </div>
             </div>
             <button
               type="button"
-              id="drawer-toggle-btn"
-              class="drawer-toggle-btn"
-              aria-expanded="false"
-              aria-controls="controls-drawer"
+              id="map-theme-toggle-btn"
+              class="glass-icon-btn"
+              aria-label="Switch Paper or Night theme"
+              title="Switch Paper or Night theme"
             >
-              Lớp
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4z" />
+              </svg>
+            </button>
+            <button type="button" id="enter-3d-btn" class="primary-pill-cta" aria-label="Open Crucible 3D view">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="10,2.5 17,6.5 17,13.5 10,17.5 3,13.5 3,6.5" />
+                <polyline points="3,6.5 10,10.5 17,6.5" />
+                <line x1="10" y1="10.5" x2="10" y2="17.5" />
+              </svg>
+              <span>3D</span>
             </button>
           </div>
+        </header>
 
-          <div id="controls-drawer" class="controls-drawer">
-            <div class="layer-bar" role="group" aria-label="Các lớp giao thông">
-              <button type="button" class="toggle-btn is-active" data-layer="traffic" aria-pressed="true">Kẹt xe</button>
-              <button type="button" class="toggle-btn is-active" data-layer="buses" aria-pressed="true">Xe buýt</button>
-              <button type="button" class="toggle-btn is-active" data-layer="metro" aria-pressed="true">Metro</button>
-              <button
-                type="button"
-                id="theme-cycle-btn"
-                class="theme-cycle-btn"
-                aria-label="Đổi ánh sáng bản đồ theo giờ"
-                title="Chuyển nhanh ánh sáng Tự động, Ngày, Chiều, Đêm"
-              >
-                Live
-              </button>
-            </div>
+        <div id="radar-toast" class="radar-toast" hidden role="status" aria-live="polite"></div>
 
-            <div class="drawer-credit-mobile">
-              <span id="mobile-telemetry-copy">Đang đồng bộ...</span>
-              <a class="drawer-credit-link" href="https://codepawl.com" target="_blank" rel="noopener">Crucible</a>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <div id="map-controls" class="map-controls" role="group" aria-label="Điều khiển bản đồ">
-        <button type="button" id="map-zoom-in" class="map-ctrl-btn" aria-label="Phóng to bản đồ">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M10 4v12M4 10h12" />
-          </svg>
-        </button>
-        <button type="button" id="map-zoom-out" class="map-ctrl-btn" aria-label="Thu nhỏ bản đồ">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M4 10h12" />
-          </svg>
-        </button>
-        <button type="button" id="map-tilt-btn" class="map-ctrl-btn map-ctrl-text" aria-label="Chuyển góc nhìn 2D hoặc 3D">
-          3D
-        </button>
-        <button type="button" id="map-north-btn" class="map-ctrl-btn" aria-label="Xoay về hướng Bắc">
-          <svg id="compass-arrow" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="10,3 14,16 10,13 6,16" />
-          </svg>
-        </button>
-      </div>
-
-      <aside id="inspector-panel" class="inspector-card" hidden aria-live="polite">
-        <div class="inspector-head">
-          <div class="inspector-title-group">
-            <span id="inspector-chip" class="route-chip">01</span>
-            <div>
-              <h2 id="inspector-title" class="inspector-title">Tuyến 01</h2>
-              <p id="inspector-subtitle" class="inspector-subtitle">Bến Thành / Chợ Lớn</p>
-            </div>
-          </div>
-          <button type="button" id="inspector-close" class="icon-close-btn" aria-label="Đóng bảng thông tin">
-            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <div id="offhours-banner" class="offhours-banner" hidden role="status" aria-live="polite">
+          <span class="offhours-copy">Off-hours (22:00 to 05:00)</span>
+          <button type="button" id="offhours-preview-btn" class="offhours-preview-btn">Preview 07:30</button>
+          <button type="button" id="offhours-dismiss-btn" class="offhours-dismiss-btn" aria-label="Dismiss off-hours notice">
+            <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M5 5l10 10M15 5L5 15" />
             </svg>
           </button>
         </div>
 
-        <dl class="inspector-metrics" id="inspector-metrics"></dl>
-
-        <div class="inspector-source" id="inspector-source"></div>
-
-        <div class="inspector-actions">
-          <button type="button" id="inspector-follow" class="primary-pill-btn">Theo dõi xe</button>
-          <button type="button" id="inspector-share" class="secondary-pill-btn">Sao chép link</button>
+        <div class="bottom-search-dock">
+          <div class="search-dock-inner">
+            <div class="search-box-wrap">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="search-icon-svg" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5" />
+                <line x1="13.2" y1="13.2" x2="17" y2="17" />
+              </svg>
+              <input
+                id="radar-search"
+                class="search-input"
+                type="search"
+                placeholder="Search..."
+                autocomplete="off"
+                aria-label="Search bus routes, stops, or license plates"
+              />
+              <div id="search-results" class="search-results" hidden></div>
+            </div>
+            <button type="button" id="near-me-btn" class="dock-shortcut-btn near-me-btn" title="Find nearest bus stop">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="4.5" />
+                <line x1="10" y1="2.2" x2="10" y2="4.5" />
+                <line x1="10" y1="15.5" x2="10" y2="17.8" />
+                <line x1="2.2" y1="10" x2="4.5" y2="10" />
+                <line x1="15.5" y1="10" x2="17.8" y2="10" />
+              </svg>
+              <span class="near-me-label">Near me</span>
+            </button>
+            <button type="button" id="hotspot-jump-btn" class="dock-hotspot-btn" hidden>Congestion</button>
+            <button type="button" id="quick-bason-3d-btn" class="dock-shortcut-btn dock-hide-mobile" title="View Ba Son Bridge 3D">Ba Son Bridge 3D</button>
+          </div>
         </div>
+
+        <div class="utility-stack" aria-label="Map controls">
+          <div class="utility-pill-group">
+            <button type="button" id="map-zoom-in" class="utility-btn" aria-label="Zoom in">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M10 4v12M4 10h12" />
+              </svg>
+            </button>
+            <button type="button" id="map-zoom-out" class="utility-btn" aria-label="Zoom out">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M4 10h12" />
+              </svg>
+            </button>
+            <button type="button" id="map-reset-btn" class="utility-btn" aria-label="Reset map view" title="Reset view">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="10" cy="10" r="5" />
+                <circle cx="10" cy="10" r="1.5" fill="currentColor" />
+              </svg>
+            </button>
+            <button type="button" id="map-mode-3d-btn" class="utility-btn utility-text-btn" aria-label="Switch to Crucible 3D">3D</button>
+          </div>
+          <a class="map-attribution" href="https://codepawl.com" target="_blank" rel="noopener">Crucible / CodePawl</a>
+        </div>
+      </div>
+
+      <!-- Left Floating TrainRadar-style Vehicle & Route Inspector -->
+      <aside id="inspector-panel" class="inspector-sidebar" hidden aria-live="polite">
+        <div class="inspector-topbar">
+          <button type="button" id="inspector-back" class="inspector-back-btn">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="12,5 7,10 12,15" />
+            </svg>
+            <span>Back</span>
+          </button>
+          <div class="inspector-top-actions">
+            <button type="button" id="inspector-share" class="icon-circle-btn" aria-label="Copy share link" title="Copy share link">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 12V3M6 6.5L10 2.5l4 4" />
+                <path d="M4 11v4.5A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5V11" />
+              </svg>
+            </button>
+            <button type="button" id="inspector-close" class="icon-circle-btn" aria-label="Close inspector">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M5 5l10 10M15 5L5 15" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="inspector-hero">
+          <div id="inspector-livery-card" class="livery-thumb" aria-hidden="true"></div>
+          <div class="inspector-identity">
+            <div class="identity-badges">
+              <span id="inspector-chip" class="route-badge">01</span>
+              <span id="inspector-meta-tag" class="meta-date-tag">Live GPS</span>
+            </div>
+            <h2 id="inspector-title" class="inspector-title">Plate</h2>
+            <p id="inspector-subtitle" class="inspector-subtitle">Route name</p>
+          </div>
+        </div>
+
+        <div id="inspector-progress-section" class="journey-progress-card">
+          <div class="journey-endpoints">
+            <span id="inspector-origin" class="endpoint-name">Start</span>
+            <span id="inspector-dest" class="endpoint-name is-end">End</span>
+          </div>
+          <div class="progress-track">
+            <div id="inspector-progress-fill" class="progress-fill"></div>
+          </div>
+          <div id="inspector-progress-meta" class="journey-footer-meta">0 / 0 km</div>
+        </div>
+
+        <dl id="inspector-kpis" class="kpi-trio"></dl>
+
+        <div class="inspector-cta-row">
+          <button type="button" id="inspector-fit-route" class="secondary-action-btn">Fit Route</button>
+          <button type="button" id="inspector-follow" class="secondary-action-btn">Follow</button>
+          <button type="button" id="inspector-ride-3d" class="primary-action-btn">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="10,2.5 17,6.5 17,13.5 10,17.5 3,13.5 3,6.5" />
+              <polyline points="3,6.5 10,10.5 17,6.5" />
+              <line x1="10" y1="10.5" x2="10" y2="17.5" />
+            </svg>
+            <span>3D</span>
+          </button>
+        </div>
+
+        <div class="provenance-row">
+          <svg viewBox="0 0 10 10" width="7" height="7" aria-hidden="true" class="live-pulse-svg">
+            <circle cx="5" cy="5" r="4" fill="currentColor" />
+          </svg>
+          <span id="inspector-provenance">Live GPS / HCMC Transit</span>
+        </div>
+
+        <div id="inspector-tabs" class="inspector-tabs" role="tablist">
+          <button type="button" class="inspector-tab is-active" data-tab="stops" role="tab" aria-selected="true">Stops</button>
+          <button type="button" class="inspector-tab" data-tab="stats" role="tab" aria-selected="false">Stats</button>
+        </div>
+
+        <div id="inspector-tab-body" class="inspector-tab-body"></div>
       </aside>
 
-      <footer class="hud-bottom">
-        <div class="traffic-legend-panel" aria-label="Chú thích tốc độ giao thông">
-          <div class="legend-scale">
-            <span class="legend-item is-ok">
-              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
-              <span>Thoáng</span>
-            </span>
-            <span class="legend-item is-warn">
-              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
-              <span>Đông</span>
-            </span>
-            <span class="legend-item is-bad">
-              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
-              <span>Ùn ứ</span>
-            </span>
-          </div>
-          <a class="credit-link" href="https://codepawl.com" target="_blank" rel="noopener">
-            <svg viewBox="0 0 64 64" width="14" height="14" fill="currentColor" aria-hidden="true" class="brand-mark">
-              <path d="M 22.63 8.82 A 25.00 25.00 0 0 1 51.70 16.61 L 46.57 24.25 L 35.45 23.47 L 29.15 20.55 Z" />
-              <path d="M 56.76 35.48 A 25.00 25.00 0 0 1 35.48 56.76 L 31.42 48.49 L 37.66 39.25 L 43.34 35.25 Z" />
-              <path d="M 16.61 51.70 A 25.00 25.00 0 0 1 8.82 22.63 L 18.01 23.26 L 22.89 33.28 L 23.51 40.20 Z" />
+      <div id="timeline-bar" class="timeline-bar" hidden role="region" aria-label="24-hour transit replay timeline">
+        <div class="timeline-top-row">
+          <button type="button" id="timeline-play-btn" class="timeline-play-btn" aria-label="Play or pause timeline">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+              <polygon points="4,2.5 13.5,8 4,13.5" />
             </svg>
-            <span>Crucible</span>
-          </a>
+            <span id="timeline-play-label">Play</span>
+          </button>
+          <strong id="timeline-mode-label" class="timeline-time-readout">07:30 ICT</strong>
+          <div class="timeline-speed-group" role="group" aria-label="Replay speed">
+            <button type="button" class="timeline-speed-btn" data-timeline-speed="1">1x</button>
+            <button type="button" class="timeline-speed-btn is-active" data-timeline-speed="10">10x</button>
+            <button type="button" class="timeline-speed-btn timeline-hide-mobile" data-timeline-speed="30">30x</button>
+            <button type="button" class="timeline-speed-btn" data-timeline-speed="60">60x</button>
+            <button type="button" class="timeline-speed-btn timeline-hide-mobile" data-timeline-speed="180">180x</button>
+          </div>
+          <button type="button" id="timeline-live-btn" class="timeline-live-btn">Live</button>
+        </div>
+        <div class="timeline-scrubber-row">
+          <input
+            type="range"
+            id="timeline-slider"
+            class="timeline-slider"
+            min="0"
+            max="1439"
+            step="0.25"
+            value="450"
+            aria-label="Replay time of day (ICT)"
+          />
+        </div>
+        <div class="timeline-bottom-row">
+          <div class="timeline-presets">
+            <button type="button" class="timeline-preset-btn" data-timeline-min="450">07:30 Rush</button>
+            <button type="button" class="timeline-preset-btn" data-timeline-min="780">13:00 Day</button>
+            <button type="button" class="timeline-preset-btn" data-timeline-min="1050">17:30 Peak</button>
+            <button type="button" class="timeline-preset-btn" data-timeline-min="1350">22:30 Night</button>
+          </div>
+          <span id="timeline-footnote" class="timeline-footnote">Buses active 05:00 to 22:00 ICT</span>
+        </div>
+      </div>
+
+      <!-- Mode 2: Dedicated Crucible 3D Ride & Landmark Chrome -->
+      <div id="ride-3d-chrome" class="ride-3d-chrome" hidden>
+        <div class="ride-topbar">
+          <div class="ride-top-left">
+            <button type="button" id="exit-3d-btn" class="glass-pill ride-back-pill">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="12,5 7,10 12,15" />
+              </svg>
+              <span>2D Map</span>
+            </button>
+            <div class="glass-pill ride-context-pill">
+              <strong id="ride-context-title">Saigon Radar 3D</strong>
+              <span id="ride-context-sub">Crucible Twilight</span>
+            </div>
+            <button type="button" id="ride-share-btn" class="glass-icon-btn" aria-label="Copy 3D share link">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 12V3M6 6.5L10 2.5l4 4" />
+                <path d="M4 11v4.5A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5V11" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="ride-top-right">
+            <div class="ride-preset-strip" role="group" aria-label="Featured 3D views">
+              <button type="button" class="ride-preset-chip" data-preset="bason">Ba Son Bridge</button>
+              <button type="button" class="ride-preset-chip" data-preset="landmark81">Landmark 81</button>
+              <button type="button" class="ride-preset-chip" data-preset="thuthiem">Thu Thiem Tunnel</button>
+              <button type="button" class="ride-preset-chip" data-preset="q1">District 1</button>
+            </div>
+            <button type="button" id="theme-cycle-btn" class="glass-pill theme-cycle-btn" aria-label="Switch 3D lighting">Evening</button>
+          </div>
         </div>
 
-        <nav class="preset-bar" aria-label="Góc nhìn giao thông nhanh">
-          <button type="button" id="hotspot-jump-btn" class="preset-btn preset-hotspot-btn" hidden>Điểm ùn</button>
-          <button type="button" class="preset-btn is-active" data-preset="overview">Toàn cảnh</button>
-          <button type="button" class="preset-btn" data-preset="q1">Quận 1</button>
-          <button type="button" class="preset-btn" data-preset="bason">Cầu Ba Son</button>
-          <button type="button" class="preset-btn" data-preset="landmark81">Landmark 81</button>
-          <button type="button" class="preset-btn" data-preset="cholon">Chợ Lớn</button>
-        </nav>
-      </footer>
+        <div class="ride-dock">
+          <div class="ride-progress-track">
+            <div id="ride-progress-fill" class="ride-progress-fill"></div>
+          </div>
+          <div class="ride-telemetry-row">
+            <div class="ride-metric-block">
+              <strong id="ride-speed">≈24 km/h</strong>
+              <button type="button" id="ride-clock" class="ride-clock-btn" title="Open 24h timeline">18:24 ICT</button>
+            </div>
+            <div class="ride-metric-block">
+              <strong id="ride-next-stop">Exploring HCMC</strong>
+              <span id="ride-eta">Crucible WebGL2</span>
+            </div>
+            <button type="button" id="ride-board-bus-btn" class="primary-action-btn ride-board-btn" hidden>Board this bus</button>
+            <button type="button" id="ride-follow-toggle" class="ride-play-btn" aria-label="Toggle bus tracking">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <rect x="5.5" y="4.5" width="3" height="11" rx="1" />
+                <rect x="11.5" y="4.5" width="3" height="11" rx="1" />
+              </svg>
+            </button>
+          </div>
+          <div id="wait-camera-modes" class="ride-camera-strip wait-camera-strip" hidden role="group" aria-label="3D wait camera angles">
+            <button type="button" class="ride-angle-btn is-active" data-wait-mode="curb">Curbside</button>
+            <button type="button" class="ride-angle-btn" data-wait-mode="street">Corner</button>
+            <button type="button" class="ride-angle-btn" data-wait-mode="aerial">Aerial</button>
+          </div>
+          <div id="ride-camera-modes" class="ride-camera-strip" role="group" aria-label="3D camera angles">
+            <button type="button" class="ride-angle-btn is-active" data-ride-mode="chase">Chase</button>
+            <button type="button" class="ride-angle-btn" data-ride-mode="front">Front</button>
+            <button type="button" class="ride-angle-btn" data-ride-mode="side">Side</button>
+            <button type="button" class="ride-angle-btn" data-ride-mode="orbit">Orbit</button>
+            <button type="button" class="ride-angle-btn" data-ride-mode="aerial">Aerial</button>
+            <button type="button" class="ride-angle-btn" data-ride-mode="wide">Wide</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

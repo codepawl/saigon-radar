@@ -1,6 +1,10 @@
 import { box, cylinder } from '@codepawlhq/crucible';
 import { latLngToWorld } from '../shared/geo.js';
-import { buildBaSonBridgeMeshes, extrudeBuildingsSplitGeometry } from './geometry-builders.js';
+import {
+  buildArchGirderBridgeMeshes,
+  buildBaSonBridgeMeshes,
+  extrudeBuildingsSplitGeometry,
+} from './geometry-builders.js';
 import type { BuildingTextureSet } from './textures.js';
 
 export interface ScenePart {
@@ -38,7 +42,9 @@ export interface HeroBridgeSpan {
   end: readonly [number, number];
   pylon?: readonly [number, number];
   width: number;
+  startElevation: number;
   deckHeight: number;
+  endElevation: number;
   yDeck: number;
 }
 
@@ -49,24 +55,30 @@ export const HERO_BRIDGE_SPANS: readonly HeroBridgeSpan[] = [
     end: [127.55, -14.81],
     pylon: [109.0, -25.1],
     width: 2.35,
+    startElevation: 0.42,
     deckHeight: 1.46,
+    endElevation: 0.085,
     yDeck: 1.54,
   },
   {
     id: 'thuthiem1',
-    start: [173.2, -132.5],
-    end: [211.7, -59.5],
-    width: 2.3,
-    deckHeight: 1.35,
-    yDeck: 1.52,
+    start: [173.18, -132.54],
+    end: [212.15, -60.03],
+    width: 2.85,
+    startElevation: 0.42,
+    deckHeight: 1.44,
+    endElevation: 0.085,
+    yDeck: 1.50,
   },
   {
     id: 'saigon-bridge',
-    start: [235.0, -234.0],
-    end: [338.5, -253.5],
-    width: 2.8,
-    deckHeight: 1.40,
-    yDeck: 1.57,
+    start: [234.0, -234.2],
+    end: [339.0, -253.6],
+    width: 4.4,
+    startElevation: 0.42,
+    deckHeight: 1.52,
+    endElevation: 0.42,
+    yDeck: 1.58,
   },
 ];
 
@@ -385,36 +397,74 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     castShadow: false,
   });
 
-  // 4. Cau Thu Thiem 1 & Cau Sai Gon river bridges aligned to exact OSM spans
-  for (const bridge of HERO_BRIDGE_SPANS.slice(1)) {
-    const startW = { x: bridge.start[0], z: bridge.start[1] };
-    const endW = { x: bridge.end[0], z: bridge.end[1] };
-    const dx = endW.x - startW.x;
-    const dz = endW.z - startW.z;
-    const len = Math.hypot(dx, dz);
-    const yaw = Math.atan2(-dz, dx);
-    addPart(
-      `bridge-${bridge.id}`,
-      unitBox,
-      makeTransformMatrix((startW.x + endW.x) * 0.5, bridge.deckHeight, (startW.z + endW.z) * 0.5, len, 0.32, bridge.width, yaw),
-      [0.78, 0.80, 0.84],
-      {
-        metallic: 0.05,
-        roughness: 0.75,
-        nightColor: [0.22, 0.24, 0.30],
-        nightEmission: 0.28,
-        nightEmissiveColor: [0.92, 0.76, 0.45],
-      },
+  // 4. Cau Thu Thiem 1 & Cau Sai Gon multi-span haunched box-girder arch bridges
+  const heroArchConfigs: ReadonlyArray<{
+    span: HeroBridgeSpan;
+    pierFractions: readonly number[];
+    twinCarriageway: boolean;
+  }> = [
+    {
+      span: HERO_BRIDGE_SPANS[1],
+      pierFractions: [0.18, 0.40, 0.62, 0.84],
+      twinCarriageway: false,
+    },
+    {
+      span: HERO_BRIDGE_SPANS[2],
+      pierFractions: [0.15, 0.32, 0.50, 0.68, 0.85],
+      twinCarriageway: true,
+    },
+  ];
+
+  for (const config of heroArchConfigs) {
+    const span = config.span;
+    const archMeshes = buildArchGirderBridgeMeshes(
+      span.start[0],
+      span.start[1],
+      span.end[0],
+      span.end[1],
+      span.width,
+      span.startElevation,
+      span.deckHeight,
+      span.endElevation,
+      config.pierFractions,
+      config.twinCarriageway,
     );
-    for (const frac of [0.25, 0.5, 0.75]) {
-      addPart(
-        `bridge-${bridge.id}-pier-${frac}`,
-        unitBox,
-        makeTransformMatrix(startW.x + dx * frac, bridge.deckHeight * 0.5, startW.z + dz * frac, 0.8, bridge.deckHeight, bridge.width * 0.85, yaw),
-        [0.70, 0.72, 0.75],
-        { castShadow: false },
-      );
-    }
+    addPart(`bridge-${span.id}-soffit`, archMeshes.deckSoffit, new Float32Array(identityMatrix), [0.83, 0.85, 0.88], {
+      metallic: 0.06,
+      roughness: 0.66,
+      nightColor: [0.22, 0.25, 0.32],
+      nightEmission: 0.14,
+      nightEmissiveColor: [0.95, 0.82, 0.56],
+    });
+    addPart(`bridge-${span.id}-asphalt`, archMeshes.deckAsphalt, new Float32Array(identityMatrix), [0.28, 0.30, 0.33], {
+      metallic: 0.02,
+      roughness: 0.88,
+      nightColor: [0.18, 0.19, 0.23],
+      nightEmission: 0.06,
+      castShadow: false,
+    });
+    addPart(`bridge-${span.id}-parapets`, archMeshes.deckParapets, new Float32Array(identityMatrix), [0.92, 0.93, 0.95], {
+      metallic: 0.10,
+      roughness: 0.48,
+      nightColor: [0.60, 0.64, 0.72],
+      nightEmission: 0.36,
+      nightEmissiveColor: [1.0, 0.84, 0.54],
+    });
+    addPart(`bridge-${span.id}-piers`, archMeshes.piers, new Float32Array(identityMatrix), [0.74, 0.76, 0.80], {
+      metallic: 0.04,
+      roughness: 0.82,
+      nightColor: [0.20, 0.22, 0.26],
+      nightEmission: 0.08,
+      castShadow: false,
+    });
+    addPart(`bridge-${span.id}-lamps`, archMeshes.lampPosts, new Float32Array(identityMatrix), [0.88, 0.90, 0.94], {
+      metallic: 0.35,
+      roughness: 0.32,
+      nightColor: [0.98, 0.84, 0.55],
+      nightEmission: 1.45,
+      nightEmissiveColor: [1.0, 0.80, 0.44],
+      castShadow: false,
+    });
   }
 
   // 5. Cho Ben Thanh (colonial cream base + terracotta roof + clock tower)

@@ -122,7 +122,7 @@ export class RadarIndicatorOverlay {
         if (node.lastSignature !== signature) {
           node.lastSignature = signature;
           node.button.className = `radar-pin is-bus is-${indicator.severity}${indicator.selected ? ' is-selected' : ''}`;
-          node.button.setAttribute('aria-label', `Xe buýt tuyến ${indicator.routeNo}, tốc độ ${indicator.speedKmh} km/h`);
+          node.button.setAttribute('aria-label', `Bus route ${indicator.routeNo}, speed ${indicator.speedKmh} km/h`);
           if (node.iconSlot.innerHTML !== SIGNAL_BAR_SVG) {
             node.iconSlot.innerHTML = SIGNAL_BAR_SVG;
           }
@@ -135,7 +135,7 @@ export class RadarIndicatorOverlay {
         if (node.lastSignature !== signature) {
           node.lastSignature = signature;
           node.button.className = `radar-pin is-metro${indicator.selected ? ' is-selected' : ''}`;
-          node.button.setAttribute('aria-label', `Tàu Metro số 1, tốc độ ${indicator.speedKmh} km/h`);
+          node.button.setAttribute('aria-label', `Metro Line 1 train, speed ${indicator.speedKmh} km/h`);
           if (node.iconSlot.innerHTML !== SIGNAL_BAR_SVG) {
             node.iconSlot.innerHTML = SIGNAL_BAR_SVG;
           }
@@ -151,7 +151,7 @@ export class RadarIndicatorOverlay {
           node.button.className = `radar-pin is-hotspot is-${hotspot.severity}${indicator.selected ? ' is-selected' : ''}`;
           node.button.setAttribute(
             'aria-label',
-            `Điểm ùn giao thông tại ${hotspot.label}, trung bình ${hotspot.avgSpeedKmh} km/h`,
+            `Traffic congestion hotspot at ${hotspot.label}, average ${hotspot.avgSpeedKmh} km/h`,
           );
           if (node.iconSlot.innerHTML !== HOTSPOT_ICON_SVG) {
             node.iconSlot.innerHTML = HOTSPOT_ICON_SVG;

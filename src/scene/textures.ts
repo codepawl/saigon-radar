@@ -92,53 +92,53 @@ export function createBuildingFacadeTextures(): BuildingTextureSet {
       const cellSeed = hash2D(bayIdx + storyIdx * 31, storyIdx * 17 + bayIdx * 7);
 
       if (isWindow) {
-        // Reflective urban glass window with subtle interior tint variation
-        const skyShade = 0.78 + 0.22 * (1 - localY);
-        const glassBase = 115 + cellSeed * 35;
-        baseData[pixelOffset] = clampByte(glassBase * 0.88 * skyShade);
-        baseData[pixelOffset + 1] = clampByte(glassBase * 0.96 * skyShade);
-        baseData[pixelOffset + 2] = clampByte(glassBase * 1.08 * skyShade);
+        // Reflective urban glass window with crisp vertical sky gradient and interior depth
+        const skyShade = 0.68 + 0.37 * (1 - localY);
+        const glassBase = 88 + cellSeed * 46;
+        baseData[pixelOffset] = clampByte(glassBase * 0.82 * skyShade);
+        baseData[pixelOffset + 1] = clampByte(glassBase * 0.94 * skyShade);
+        baseData[pixelOffset + 2] = clampByte(glassBase * 1.12 * skyShade);
         baseData[pixelOffset + 3] = 255;
 
         // Recessed window depth for normal map
-        heightField[y * size + x] = 0.22;
+        heightField[y * size + x] = 0.18;
 
-        // ~46% of windows glow warmly or crisply at night
-        if (cellSeed > 0.54) {
-          const glowStrength = 0.55 + (cellSeed - 0.54) * 0.95;
+        // Half of windows glow warmly or crisply at night
+        if (cellSeed > 0.50) {
+          const glowStrength = 0.62 + (cellSeed - 0.50) * 1.05;
           if (cellSeed > 0.84) {
             // Cool daylight office LED
-            emissiveData[pixelOffset] = clampByte(190 * glowStrength);
-            emissiveData[pixelOffset + 1] = clampByte(220 * glowStrength);
+            emissiveData[pixelOffset] = clampByte(196 * glowStrength);
+            emissiveData[pixelOffset + 1] = clampByte(226 * glowStrength);
             emissiveData[pixelOffset + 2] = clampByte(255 * glowStrength);
-          } else if (cellSeed > 0.68) {
+          } else if (cellSeed > 0.66) {
             // Warm residential amber
             emissiveData[pixelOffset] = clampByte(255 * glowStrength);
-            emissiveData[pixelOffset + 1] = clampByte(214 * glowStrength);
-            emissiveData[pixelOffset + 2] = clampByte(142 * glowStrength);
+            emissiveData[pixelOffset + 1] = clampByte(212 * glowStrength);
+            emissiveData[pixelOffset + 2] = clampByte(138 * glowStrength);
           } else {
-            // Soft warm white
-            emissiveData[pixelOffset] = clampByte(242 * glowStrength);
-            emissiveData[pixelOffset + 1] = clampByte(236 * glowStrength);
-            emissiveData[pixelOffset + 2] = clampByte(218 * glowStrength);
+            // Soft warm ivory
+            emissiveData[pixelOffset] = clampByte(246 * glowStrength);
+            emissiveData[pixelOffset + 1] = clampByte(238 * glowStrength);
+            emissiveData[pixelOffset + 2] = clampByte(214 * glowStrength);
           }
         } else {
           emissiveData[pixelOffset] = 8;
           emissiveData[pixelOffset + 1] = 10;
-          emissiveData[pixelOffset + 2] = 14;
+          emissiveData[pixelOffset + 2] = 15;
         }
         emissiveData[pixelOffset + 3] = 255;
       } else {
         // Concrete/plaster spandrel & mullions (tinted cleanly by geometry vertexColors)
         const noise = (pixelSeed - 0.5) * 14;
-        const slabFactor = isSlabShadow ? 0.84 : 1.0;
-        const wallValue = clampByte((224 + noise) * slabFactor);
+        const slabFactor = isSlabShadow ? 0.76 : 1.0;
+        const wallValue = clampByte((228 + noise) * slabFactor);
         baseData[pixelOffset] = wallValue;
         baseData[pixelOffset + 1] = wallValue;
         baseData[pixelOffset + 2] = clampByte(wallValue * 0.99);
         baseData[pixelOffset + 3] = 255;
 
-        heightField[y * size + x] = isSlabShadow ? 0.88 : 0.96;
+        heightField[y * size + x] = isSlabShadow ? 0.86 : 0.96;
 
         emissiveData[pixelOffset] = 0;
         emissiveData[pixelOffset + 1] = 0;
@@ -148,7 +148,7 @@ export function createBuildingFacadeTextures(): BuildingTextureSet {
     }
   }
 
-  const normalData = buildNormalBytesFromHeight(heightField, size, 2.8);
+  const normalData = buildNormalBytesFromHeight(heightField, size, 3.5);
 
   return {
     map: { image: toCanvasImage(baseData, size), colorSpace: 'srgb' },

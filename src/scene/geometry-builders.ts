@@ -214,7 +214,61 @@ export function extrudeBuildingsSplitGeometry(
       roofIndices.push(base, base + 1, base + 2);
     }
 
+    if (poly.height >= 3.2 && pointCount >= 4) {
+      let minFootX = Infinity;
+      let maxFootX = -Infinity;
+      let minFootZ = Infinity;
+      let maxFootZ = -Infinity;
+      let sumFootX = 0;
+      let sumFootZ = 0;
+      for (let vertexIndex = 0; vertexIndex < pointCount; vertexIndex++) {
+        const vx = pointsXZ[vertexIndex * 2];
+        const vz = pointsXZ[vertexIndex * 2 + 1];
+        sumFootX += vx;
+        sumFootZ += vz;
+        if (vx < minFootX) minFootX = vx;
+        if (vx > maxFootX) maxFootX = vx;
+        if (vz < minFootZ) minFootZ = vz;
+        if (vz > maxFootZ) maxFootZ = vz;
+      }
+      const spanX = maxFootX - minFootX;
+      const spanZ = maxFootZ - minFootZ;
+      if (spanX >= 0.7 && spanZ >= 0.7) {
+        const penthouseWidth = Math.min(spanX * 0.44, 1.4);
+        const penthouseDepth = Math.min(spanZ * 0.44, 1.4);
+        const penthouseHeight = Math.min(0.55, poly.height * 0.08);
+        const penthouseRgb: RgbColor = [
+          palette.roof[0] * 0.84,
+          palette.roof[1] * 0.84,
+          palette.roof[2] * 0.86,
+        ];
+        appendColoredBox(
+          roofPositions,
+          roofNormals,
+          roofColors,
+          roofIndices,
+          sumFootX / pointCount,
+          topY + penthouseHeight * 0.5,
+          sumFootZ / pointCount,
+          penthouseWidth,
+          penthouseHeight,
+          penthouseDepth,
+          penthouseRgb,
+        );
+      }
+    }
+
     const vRepeat = poly.height / 2.88;
+    const wallBottomRgb: RgbColor = [
+      palette.wall[0] * 0.78,
+      palette.wall[1] * 0.78,
+      palette.wall[2] * 0.78,
+    ];
+    const wallTopRgb: RgbColor = [
+      Math.min(1.0, palette.wall[0] * 1.04),
+      Math.min(1.0, palette.wall[1] * 1.04),
+      Math.min(1.0, palette.wall[2] * 1.04),
+    ];
     for (let i = 0; i < pointCount; i++) {
       const next = (i + 1) % pointCount;
       const ax = pointsXZ[i * 2];
@@ -242,10 +296,10 @@ export function extrudeBuildingsSplitGeometry(
       wallTangents.push(tx, 0, tz, 1, tx, 0, tz, 1, tx, 0, tz, 1, tx, 0, tz, 1);
       wallUvs.push(0, vRepeat, uRepeat, vRepeat, uRepeat, 0, 0, 0);
       wallColors.push(
-        palette.wall[0], palette.wall[1], palette.wall[2],
-        palette.wall[0], palette.wall[1], palette.wall[2],
-        palette.wall[0], palette.wall[1], palette.wall[2],
-        palette.wall[0], palette.wall[1], palette.wall[2],
+        wallBottomRgb[0], wallBottomRgb[1], wallBottomRgb[2],
+        wallBottomRgb[0], wallBottomRgb[1], wallBottomRgb[2],
+        wallTopRgb[0], wallTopRgb[1], wallTopRgb[2],
+        wallTopRgb[0], wallTopRgb[1], wallTopRgb[2],
       );
       wallIndices.push(base, base + 2, base + 1, base, base + 3, base + 2);
     }
@@ -1563,19 +1617,118 @@ export function buildTunnelPortalsGeometry(
 /**
  * Stylized low-poly tropical street/park tree (trunk + 2-tier emerald canopy) resting on y = 0.
  */
+function appendTriangleWithNormal(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+  indices: number[],
+  vertexA: readonly [number, number, number],
+  vertexB: readonly [number, number, number],
+  vertexC: readonly [number, number, number],
+  rgb: RgbColor,
+): void {
+  const abX = vertexB[0] - vertexA[0];
+  const abY = vertexB[1] - vertexA[1];
+  const abZ = vertexB[2] - vertexA[2];
+  const acX = vertexC[0] - vertexA[0];
+  const acY = vertexC[1] - vertexA[1];
+  const acZ = vertexC[2] - vertexA[2];
+  const rawNx = abY * acZ - abZ * acY;
+  const rawNy = abZ * acX - abX * acZ;
+  const rawNz = abX * acY - abY * acX;
+  const normalMagnitude = Math.max(1e-6, Math.hypot(rawNx, rawNy, rawNz));
+  const unitNx = rawNx / normalMagnitude;
+  const unitNy = rawNy / normalMagnitude;
+  const unitNz = rawNz / normalMagnitude;
+
+  const baseIndex = positions.length / 3;
+  positions.push(
+    vertexA[0], vertexA[1], vertexA[2],
+    vertexB[0], vertexB[1], vertexB[2],
+    vertexC[0], vertexC[1], vertexC[2],
+  );
+  normals.push(unitNx, unitNy, unitNz, unitNx, unitNy, unitNz, unitNx, unitNy, unitNz);
+  colors.push(rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]);
+  indices.push(baseIndex, baseIndex + 1, baseIndex + 2);
+}
+
+function appendTaperedTrunk(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+  indices: number[],
+  baseY: number,
+  topY: number,
+  bottomRadius: number,
+  topRadius: number,
+  sides: number,
+  barkRgb: RgbColor,
+): void {
+  for (let sideIndex = 0; sideIndex < sides; sideIndex++) {
+    const angle0 = (sideIndex / sides) * Math.PI * 2;
+    const angle1 = ((sideIndex + 1) / sides) * Math.PI * 2;
+    const cos0 = Math.cos(angle0);
+    const sin0 = -Math.sin(angle0);
+    const cos1 = Math.cos(angle1);
+    const sin1 = -Math.sin(angle1);
+
+    const b0: [number, number, number] = [cos0 * bottomRadius, baseY, sin0 * bottomRadius];
+    const b1: [number, number, number] = [cos1 * bottomRadius, baseY, sin1 * bottomRadius];
+    const t0: [number, number, number] = [cos0 * topRadius, topY, sin0 * topRadius];
+    const t1: [number, number, number] = [cos1 * topRadius, topY, sin1 * topRadius];
+
+    appendTriangleWithNormal(positions, normals, colors, indices, b0, b1, t1, barkRgb);
+    appendTriangleWithNormal(positions, normals, colors, indices, b0, t1, t0, barkRgb);
+  }
+}
+
+function appendFoliageCrown(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+  indices: number[],
+  centerX: number,
+  centerY: number,
+  centerZ: number,
+  radiusXZ: number,
+  radiusY: number,
+  topRgb: RgbColor,
+  bottomRgb: RgbColor,
+): void {
+  const sides = 6;
+  const topVertex: [number, number, number] = [centerX, centerY + radiusY, centerZ];
+  const bottomVertex: [number, number, number] = [centerX, centerY - radiusY * 0.72, centerZ];
+  const ringVertices: Array<[number, number, number]> = [];
+  for (let sideIndex = 0; sideIndex < sides; sideIndex++) {
+    const angle = (sideIndex / sides) * Math.PI * 2;
+    ringVertices.push([
+      centerX + Math.cos(angle) * radiusXZ,
+      centerY,
+      centerZ - Math.sin(angle) * radiusXZ,
+    ]);
+  }
+  for (let sideIndex = 0; sideIndex < sides; sideIndex++) {
+    const currentVertex = ringVertices[sideIndex];
+    const nextVertex = ringVertices[(sideIndex + 1) % sides];
+    appendTriangleWithNormal(positions, normals, colors, indices, currentVertex, nextVertex, topVertex, topRgb);
+    appendTriangleWithNormal(positions, normals, colors, indices, nextVertex, currentVertex, bottomVertex, bottomRgb);
+  }
+}
+
 export function createTreeGeometry(): CrucibleGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const TRUNK: RgbColor = [0.38, 0.28, 0.20];
-  const CANOPY_DARK: RgbColor = [0.22, 0.44, 0.24];
-  const CANOPY_LIGHT: RgbColor = [0.30, 0.56, 0.30];
+  const barkColor: RgbColor = [0.36, 0.25, 0.17];
+  const canopySunlit: RgbColor = [0.34, 0.60, 0.30];
+  const canopyShadow: RgbColor = [0.18, 0.39, 0.22];
 
-  appendColoredBox(positions, normals, colors, indices, 0, 0.22, 0, 0.14, 0.44, 0.14, TRUNK);
-  appendColoredBox(positions, normals, colors, indices, 0, 0.58, 0, 0.68, 0.40, 0.68, CANOPY_DARK);
-  appendColoredBox(positions, normals, colors, indices, 0.04, 0.86, -0.03, 0.46, 0.28, 0.46, CANOPY_LIGHT);
+  appendTaperedTrunk(positions, normals, colors, indices, 0.0, 0.46, 0.075, 0.048, 6, barkColor);
+  appendFoliageCrown(positions, normals, colors, indices, 0.0, 0.68, 0.0, 0.46, 0.36, canopySunlit, canopyShadow);
+  appendFoliageCrown(positions, normals, colors, indices, 0.12, 0.90, -0.08, 0.32, 0.28, canopySunlit, canopyShadow);
+  appendFoliageCrown(positions, normals, colors, indices, -0.14, 0.62, 0.12, 0.30, 0.25, canopySunlit, canopyShadow);
 
   return {
     positions: new Float32Array(positions),
@@ -2226,19 +2379,31 @@ export function isSegmentOnHeroBridge(
 }
 
 /**
- * Smooth cubic Hermite arch elevation along Cầu Ba Son from Q1 viaduct (0.48) over the Saigon River (1.46)
- * down to Thủ Thiêm surface boulevard (0.085).
+ * Smooth cubic Hermite arch elevation along a bridge span from `startElevation` over `peakElevation` to `endElevation`.
  */
-export function sampleBaSonDeckElevation(fractionT: number): number {
+export function sampleArchBridgeElevation(
+  fractionT: number,
+  startElevation: number,
+  peakElevation: number,
+  endElevation: number,
+): number {
   const clampedT = Math.max(0, Math.min(1, fractionT));
   if (clampedT <= 0.5) {
     const normalized = clampedT / 0.5;
     const smooth = normalized * normalized * (3 - 2 * normalized);
-    return 0.48 + (1.46 - 0.48) * smooth;
+    return startElevation + (peakElevation - startElevation) * smooth;
   }
   const normalized = (clampedT - 0.5) / 0.5;
   const smooth = normalized * normalized * (3 - 2 * normalized);
-  return 1.46 + (0.085 - 1.46) * smooth;
+  return peakElevation + (endElevation - peakElevation) * smooth;
+}
+
+/**
+ * Smooth cubic Hermite arch elevation along Cầu Ba Son from Q1 viaduct (0.42) over the Saigon River (1.46)
+ * down to Thủ Thiêm surface boulevard (0.085).
+ */
+export function sampleBaSonDeckElevation(fractionT: number): number {
+  return sampleArchBridgeElevation(fractionT, 0.42, 1.46, 0.085);
 }
 
 export interface BaSonBridgeMeshes {
@@ -2744,4 +2909,575 @@ export function buildBaSonBridgeMeshes(
     pylonSpire: finishSimpleGeometry(spireBuffers),
     cables: finishSimpleGeometry(cableBuffers),
   };
+}
+
+export interface ArchGirderBridgeMeshes {
+  deckSoffit: CrucibleGeometry;
+  deckAsphalt: CrucibleGeometry;
+  deckParapets: CrucibleGeometry;
+  piers: CrucibleGeometry;
+  lampPosts: CrucibleGeometry;
+}
+
+/**
+ * Builds a realistic multi-span haunched box-girder arch bridge (soffit, roadway asphalt, parapets,
+ * river pile-cap piers, and median street-lamp masts).
+ */
+export function buildArchGirderBridgeMeshes(
+  startX: number,
+  startZ: number,
+  endX: number,
+  endZ: number,
+  deckWidth: number,
+  startElevation: number,
+  peakElevation: number,
+  endElevation: number,
+  pierFractions: readonly number[],
+  twinCarriageway = false,
+): ArchGirderBridgeMeshes {
+  const spanDeltaX = endX - startX;
+  const spanDeltaZ = endZ - startZ;
+  const spanLength = Math.max(1, Math.hypot(spanDeltaX, spanDeltaZ));
+  const forwardX = spanDeltaX / spanLength;
+  const forwardZ = spanDeltaZ / spanLength;
+  const rightX = -forwardZ;
+  const rightZ = forwardX;
+
+  const sampleDeckPoint = (fractionT: number, lateralOffset = 0, verticalOffset = 0): Point3D => [
+    startX + spanDeltaX * fractionT + rightX * lateralOffset,
+    sampleArchBridgeElevation(fractionT, startElevation, peakElevation, endElevation) + verticalOffset,
+    startZ + spanDeltaZ * fractionT + rightZ * lateralOffset,
+  ];
+
+  const computeGirderDepth = (fractionT: number): number => {
+    const edgeTaper = Math.sin(Math.PI * Math.max(0, Math.min(1, fractionT)));
+    let haunchBoost = 0;
+    for (const pierFraction of pierFractions) {
+      const distanceFromPier = Math.abs(fractionT - pierFraction);
+      if (distanceFromPier < 0.14) {
+        const weight = 1 - distanceFromPier / 0.14;
+        haunchBoost = Math.max(haunchBoost, weight * weight * 0.24);
+      }
+    }
+    return 0.18 + 0.14 * Math.pow(edgeTaper, 0.55) + haunchBoost;
+  };
+
+  // 1. Box-girder soffit (single or twin parallel box girders)
+  const soffitBuffers = createSimpleGeometryBuffers();
+  const STATION_COUNT = 32;
+  const boxCenterOffsets = twinCarriageway ? [-deckWidth * 0.25, deckWidth * 0.25] : [0];
+  const boxTopHalf = twinCarriageway ? deckWidth * 0.24 : (deckWidth + 0.14) * 0.5;
+  const boxBottomHalf = boxTopHalf * 0.62;
+
+  for (const boxCenterOffset of boxCenterOffsets) {
+    const girderRings: Ring4[] = [];
+    for (let stationIndex = 0; stationIndex <= STATION_COUNT; stationIndex++) {
+      const fractionT = stationIndex / STATION_COUNT;
+      const depth = computeGirderDepth(fractionT);
+      const deckY = sampleArchBridgeElevation(fractionT, startElevation, peakElevation, endElevation);
+      const centerX = startX + spanDeltaX * fractionT + rightX * boxCenterOffset;
+      const centerZ = startZ + spanDeltaZ * fractionT + rightZ * boxCenterOffset;
+      girderRings.push([
+        [centerX - rightX * boxBottomHalf, deckY - depth, centerZ - rightZ * boxBottomHalf],
+        [centerX + rightX * boxBottomHalf, deckY - depth, centerZ + rightZ * boxBottomHalf],
+        [centerX + rightX * boxTopHalf, deckY, centerZ + rightZ * boxTopHalf],
+        [centerX - rightX * boxTopHalf, deckY, centerZ - rightZ * boxTopHalf],
+      ]);
+    }
+    appendSweptRings(soffitBuffers, girderRings);
+  }
+
+  // 2. Smooth cambered roadway asphalt surface
+  const asphaltBuffers = createSimpleGeometryBuffers();
+  const asphaltHalfWidth = (deckWidth - 0.24) * 0.5;
+  for (let stationIndex = 0; stationIndex < STATION_COUNT; stationIndex++) {
+    const t0 = stationIndex / STATION_COUNT;
+    const t1 = (stationIndex + 1) / STATION_COUNT;
+    appendFlatQuad(
+      asphaltBuffers,
+      sampleDeckPoint(t0, -asphaltHalfWidth, 0.015),
+      sampleDeckPoint(t0, asphaltHalfWidth, 0.015),
+      sampleDeckPoint(t1, asphaltHalfWidth, 0.015),
+      sampleDeckPoint(t1, -asphaltHalfWidth, 0.015),
+    );
+  }
+
+  // 3. Outer white concrete parapets & center median curb
+  const parapetBuffers = createSimpleGeometryBuffers();
+  const outerOffset = deckWidth * 0.5 - 0.04;
+  for (const sideSign of [-1, 1]) {
+    const parapetRings: Ring4[] = [];
+    for (let stationIndex = 0; stationIndex <= STATION_COUNT; stationIndex++) {
+      const fractionT = stationIndex / STATION_COUNT;
+      const centerOffset = sideSign * outerOffset;
+      parapetRings.push([
+        sampleDeckPoint(fractionT, centerOffset - 0.07, 0),
+        sampleDeckPoint(fractionT, centerOffset + 0.07, 0),
+        sampleDeckPoint(fractionT, centerOffset + 0.07, 0.20),
+        sampleDeckPoint(fractionT, centerOffset - 0.07, 0.20),
+      ]);
+    }
+    appendSweptRings(parapetBuffers, parapetRings);
+  }
+  const medianHalf = twinCarriageway ? 0.12 : 0.06;
+  const medianRings: Ring4[] = [];
+  for (let stationIndex = 0; stationIndex <= STATION_COUNT; stationIndex++) {
+    const fractionT = stationIndex / STATION_COUNT;
+    medianRings.push([
+      sampleDeckPoint(fractionT, -medianHalf, 0.015),
+      sampleDeckPoint(fractionT, medianHalf, 0.015),
+      sampleDeckPoint(fractionT, medianHalf * 0.85, 0.095),
+      sampleDeckPoint(fractionT, -medianHalf * 0.85, 0.095),
+    ]);
+  }
+  appendSweptRings(parapetBuffers, medianRings);
+
+  // 4. Water-level fender pile caps, multi-column piers & hammerhead pier caps
+  const pierBuffers = createSimpleGeometryBuffers();
+  const columnOffsets = twinCarriageway
+    ? [-deckWidth * 0.30, 0, deckWidth * 0.30]
+    : [-deckWidth * 0.26, deckWidth * 0.26];
+
+  for (const pierFraction of pierFractions) {
+    const pierX = startX + spanDeltaX * pierFraction;
+    const pierZ = startZ + spanDeltaZ * pierFraction;
+    const girderBottomY = Math.max(
+      0.34,
+      sampleArchBridgeElevation(pierFraction, startElevation, peakElevation, endElevation) -
+        computeGirderDepth(pierFraction) +
+        0.04,
+    );
+
+    // River-level concrete pile cap / ship-impact fender
+    appendLocalOrientedPrism(
+      pierBuffers,
+      pierX,
+      0.19,
+      pierZ,
+      forwardX,
+      forwardZ,
+      rightX,
+      rightZ,
+      1.35,
+      0.38,
+      deckWidth + 0.55,
+    );
+
+    const columnHeight = Math.max(0.22, girderBottomY - 0.18);
+    for (const columnOffset of columnOffsets) {
+      appendLocalOrientedPrism(
+        pierBuffers,
+        pierX + rightX * columnOffset,
+        columnHeight * 0.5,
+        pierZ + rightZ * columnOffset,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ,
+        0.54,
+        columnHeight,
+        0.44,
+      );
+    }
+
+    // Flared concrete hammerhead cap supporting the box girders
+    appendLocalOrientedPrism(
+      pierBuffers,
+      pierX,
+      girderBottomY - 0.08,
+      pierZ,
+      forwardX,
+      forwardZ,
+      rightX,
+      rightZ,
+      0.84,
+      0.24,
+      deckWidth * 0.88,
+    );
+  }
+
+  // 5. Architectural median street-lamp masts & twin luminaire arms
+  const lampBuffers = createSimpleGeometryBuffers();
+  const usableSpan = spanLength * 0.76;
+  const lampCount = Math.max(3, Math.floor(usableSpan / 12) + 1);
+  for (let lampIndex = 0; lampIndex < lampCount; lampIndex++) {
+    const fractionT =
+      lampCount > 1 ? 0.12 + (lampIndex / (lampCount - 1)) * 0.76 : 0.5;
+    const basePoint = sampleDeckPoint(fractionT, 0, 0.09);
+    const poleHeight = 0.85;
+    appendLocalOrientedPrism(
+      lampBuffers,
+      basePoint[0],
+      basePoint[1] + poleHeight * 0.5,
+      basePoint[2],
+      forwardX,
+      forwardZ,
+      rightX,
+      rightZ,
+      0.06,
+      poleHeight,
+      0.06,
+    );
+    appendLocalOrientedPrism(
+      lampBuffers,
+      basePoint[0],
+      basePoint[1] + poleHeight + 0.02,
+      basePoint[2],
+      forwardX,
+      forwardZ,
+      rightX,
+      rightZ,
+      0.08,
+      0.05,
+      Math.min(1.1, deckWidth * 0.36),
+    );
+  }
+
+  return {
+    deckSoffit: finishSimpleGeometry(soffitBuffers),
+    deckAsphalt: finishSimpleGeometry(asphaltBuffers),
+    deckParapets: finishSimpleGeometry(parapetBuffers),
+    piers: finishSimpleGeometry(pierBuffers),
+    lampPosts: finishSimpleGeometry(lampBuffers),
+  };
+}
+
+export interface CityBridgeInput {
+  xz: readonly number[];
+  width: number;
+}
+
+export interface CityBridgesGeometries {
+  soffit: CrucibleGeometry;
+  asphalt: CrucibleGeometry;
+  parapets: CrucibleGeometry;
+}
+
+function quantizeBridgeNodeKey(coordX: number, coordZ: number): string {
+  return `${Math.round(coordX * 2)},${Math.round(coordZ * 2)}`;
+}
+
+/**
+ * Builds 3-layer realistic Saigon city bridges (`soffit` with grounded concrete piers, `asphalt` roadway, and raised
+ * concrete `parapets`), ramping land abutments smoothly to ground while keeping elevated viaduct junctions flush.
+ */
+export function buildCityBridgesGeometry(
+  bridges: readonly CityBridgeInput[],
+  heroEndpoints: ReadonlyArray<{ x: number; z: number; elevated: boolean }>,
+  groundElevationY: number,
+  deckElevationY: number,
+): CityBridgesGeometries {
+  const soffitBuffers = createSimpleGeometryBuffers();
+  const asphaltBuffers = createSimpleGeometryBuffers();
+  const parapetBuffers = createSimpleGeometryBuffers();
+
+  // Count how many bridge polylines meet each endpoint to distinguish elevated viaduct junctions from land abutments
+  const endpointDegree = new Map<string, number>();
+  for (const bridge of bridges) {
+    if (bridge.xz.length < 4) continue;
+    const startKey = quantizeBridgeNodeKey(bridge.xz[0], bridge.xz[1]);
+    const endKey = quantizeBridgeNodeKey(bridge.xz[bridge.xz.length - 2], bridge.xz[bridge.xz.length - 1]);
+    endpointDegree.set(startKey, (endpointDegree.get(startKey) ?? 0) + 1);
+    endpointDegree.set(endKey, (endpointDegree.get(endKey) ?? 0) + 1);
+  }
+
+  const isEndpointElevated = (coordX: number, coordZ: number): boolean => {
+    const key = quantizeBridgeNodeKey(coordX, coordZ);
+    if ((endpointDegree.get(key) ?? 0) >= 2) {
+      return true;
+    }
+    return heroEndpoints.some(
+      endpoint => endpoint.elevated && Math.hypot(coordX - endpoint.x, coordZ - endpoint.z) <= 2.8,
+    );
+  };
+
+  for (const bridge of bridges) {
+    if (bridge.xz.length < 4) continue;
+
+    // Deduplicate and subdivide long segments (> 3.5 units) so approach ramps arch cleanly
+    const rawPoints: Array<{ x: number; z: number }> = [];
+    for (let offset = 0; offset + 1 < bridge.xz.length; offset += 2) {
+      const pointX = bridge.xz[offset];
+      const pointZ = bridge.xz[offset + 1];
+      const previousPoint = rawPoints[rawPoints.length - 1];
+      if (!previousPoint || Math.hypot(pointX - previousPoint.x, pointZ - previousPoint.z) > 0.05) {
+        rawPoints.push({ x: pointX, z: pointZ });
+      }
+    }
+    if (rawPoints.length < 2) continue;
+
+    const points: Array<{ x: number; z: number }> = [rawPoints[0]];
+    for (let pointIndex = 0; pointIndex < rawPoints.length - 1; pointIndex++) {
+      const startPt = rawPoints[pointIndex];
+      const endPt = rawPoints[pointIndex + 1];
+      const spanDist = Math.hypot(endPt.x - startPt.x, endPt.z - startPt.z);
+      const subdivisions = Math.max(1, Math.ceil(spanDist / 3.5));
+      for (let step = 1; step <= subdivisions; step++) {
+        const fraction = step / subdivisions;
+        points.push({
+          x: startPt.x + (endPt.x - startPt.x) * fraction,
+          z: startPt.z + (endPt.z - startPt.z) * fraction,
+        });
+      }
+    }
+
+    const arcLengths: number[] = [0];
+    for (let pointIndex = 1; pointIndex < points.length; pointIndex++) {
+      const stepLength = Math.hypot(
+        points[pointIndex].x - points[pointIndex - 1].x,
+        points[pointIndex].z - points[pointIndex - 1].z,
+      );
+      arcLengths.push(arcLengths[pointIndex - 1] + stepLength);
+    }
+    const totalLength = arcLengths[arcLengths.length - 1];
+    if (totalLength < 0.25) continue;
+
+    const startElevated = isEndpointElevated(points[0].x, points[0].z);
+    const endElevated = isEndpointElevated(points[points.length - 1].x, points[points.length - 1].z);
+    const rampSpan = Math.min(4.0, totalLength * 0.30);
+
+    const elevations: number[] = [];
+    for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
+      const arcDistance = arcLengths[pointIndex];
+      let elevationY = deckElevationY;
+      if (totalLength >= 18) {
+        elevationY += 0.10 * Math.sin(Math.PI * (arcDistance / totalLength));
+      }
+      if (!startElevated && arcDistance < rampSpan) {
+        const u = arcDistance / Math.max(0.1, rampSpan);
+        const smooth = u * u * (3 - 2 * u);
+        elevationY = groundElevationY + (elevationY - groundElevationY) * smooth;
+      }
+      if (!endElevated && totalLength - arcDistance < rampSpan) {
+        const u = (totalLength - arcDistance) / Math.max(0.1, rampSpan);
+        const smooth = u * u * (3 - 2 * u);
+        elevationY = groundElevationY + (elevationY - groundElevationY) * smooth;
+      }
+      elevations.push(elevationY);
+    }
+
+    // Compute mitered right-hand normal offsets clamped against sharp-corner spikes
+    const rightVectors: Array<{ rx: number; rz: number; miterScale: number }> = [];
+    for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
+      const prevPoint = points[Math.max(0, pointIndex - 1)];
+      const nextPoint = points[Math.min(points.length - 1, pointIndex + 1)];
+
+      let forwardAX = 0;
+      let forwardAZ = 0;
+      if (pointIndex > 0) {
+        const dx = points[pointIndex].x - prevPoint.x;
+        const dz = points[pointIndex].z - prevPoint.z;
+        const mag = Math.hypot(dx, dz) || 1;
+        forwardAX = dx / mag;
+        forwardAZ = dz / mag;
+      }
+      let forwardBX = 0;
+      let forwardBZ = 0;
+      if (pointIndex < points.length - 1) {
+        const dx = nextPoint.x - points[pointIndex].x;
+        const dz = nextPoint.z - points[pointIndex].z;
+        const mag = Math.hypot(dx, dz) || 1;
+        forwardBX = dx / mag;
+        forwardBZ = dz / mag;
+      }
+
+      if (pointIndex === 0) {
+        rightVectors.push({ rx: -forwardBZ, rz: forwardBX, miterScale: 1 });
+      } else if (pointIndex === points.length - 1) {
+        rightVectors.push({ rx: -forwardAZ, rz: forwardAX, miterScale: 1 });
+      } else {
+        const rightAX = -forwardAZ;
+        const rightAZ = forwardAX;
+        const rightBX = -forwardBZ;
+        const rightBZ = forwardBX;
+        const avgX = rightAX + rightBX;
+        const avgZ = rightAZ + rightBZ;
+        const avgMag = Math.hypot(avgX, avgZ);
+        if (avgMag < 1e-3) {
+          rightVectors.push({ rx: rightAX, rz: rightAZ, miterScale: 1 });
+        } else {
+          const unitRightX = avgX / avgMag;
+          const unitRightZ = avgZ / avgMag;
+          const dot = unitRightX * rightAX + unitRightZ * rightAZ;
+          const miterScale = Math.min(1.55, 1 / Math.max(0.45, dot));
+          rightVectors.push({ rx: unitRightX, rz: unitRightZ, miterScale });
+        }
+      }
+    }
+
+    const halfWidth = bridge.width * 0.5;
+    const asphaltHalfWidth = Math.max(0.14, halfWidth - 0.08);
+    const parapetOffset = Math.max(0.16, halfWidth - 0.03);
+
+    // 1. Trapezoidal girder soffit rings
+    const soffitRings: Ring4[] = [];
+    const leftParapetRings: Ring4[] = [];
+    const rightParapetRings: Ring4[] = [];
+
+    for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
+      const point = points[pointIndex];
+      const elevationY = elevations[pointIndex];
+      const { rx, rz, miterScale } = rightVectors[pointIndex];
+      const scaledHalf = halfWidth * miterScale;
+      const bottomHalf = scaledHalf * 0.68;
+      const girderDepth = Math.min(0.22, Math.max(0.12, 0.12 + (elevationY - groundElevationY) * 0.25));
+
+      soffitRings.push([
+        [point.x - rx * bottomHalf, elevationY - girderDepth, point.z - rz * bottomHalf],
+        [point.x + rx * bottomHalf, elevationY - girderDepth, point.z + rz * bottomHalf],
+        [point.x + rx * scaledHalf, elevationY, point.z + rz * scaledHalf],
+        [point.x - rx * scaledHalf, elevationY, point.z - rz * scaledHalf],
+      ]);
+
+      const leftCenter = -parapetOffset * miterScale;
+      leftParapetRings.push([
+        [point.x + rx * (leftCenter - 0.05), elevationY, point.z + rz * (leftCenter - 0.05)],
+        [point.x + rx * (leftCenter + 0.05), elevationY, point.z + rz * (leftCenter + 0.05)],
+        [point.x + rx * (leftCenter + 0.05), elevationY + 0.14, point.z + rz * (leftCenter + 0.05)],
+        [point.x + rx * (leftCenter - 0.05), elevationY + 0.14, point.z + rz * (leftCenter - 0.05)],
+      ]);
+
+      const rightCenter = parapetOffset * miterScale;
+      rightParapetRings.push([
+        [point.x + rx * (rightCenter - 0.05), elevationY, point.z + rz * (rightCenter - 0.05)],
+        [point.x + rx * (rightCenter + 0.05), elevationY, point.z + rz * (rightCenter + 0.05)],
+        [point.x + rx * (rightCenter + 0.05), elevationY + 0.14, point.z + rz * (rightCenter + 0.05)],
+        [point.x + rx * (rightCenter - 0.05), elevationY + 0.14, point.z + rz * (rightCenter - 0.05)],
+      ]);
+    }
+
+    appendSweptRings(soffitBuffers, soffitRings);
+    appendSweptRings(parapetBuffers, leftParapetRings);
+    appendSweptRings(parapetBuffers, rightParapetRings);
+
+    // 2. Smooth upward roadway asphalt strip
+    for (let pointIndex = 0; pointIndex < points.length - 1; pointIndex++) {
+      const pointA = points[pointIndex];
+      const pointB = points[pointIndex + 1];
+      const elevA = elevations[pointIndex] + 0.012;
+      const elevB = elevations[pointIndex + 1] + 0.012;
+      const vecA = rightVectors[pointIndex];
+      const vecB = rightVectors[pointIndex + 1];
+      const halfA = asphaltHalfWidth * vecA.miterScale;
+      const halfB = asphaltHalfWidth * vecB.miterScale;
+      appendFlatQuad(
+        asphaltBuffers,
+        [pointA.x - vecA.rx * halfA, elevA, pointA.z - vecA.rz * halfA],
+        [pointA.x + vecA.rx * halfA, elevA, pointA.z + vecA.rz * halfA],
+        [pointB.x + vecB.rx * halfB, elevB, pointB.z + vecB.rz * halfB],
+        [pointB.x - vecB.rx * halfB, elevB, pointB.z - vecB.rz * halfB],
+      );
+    }
+
+    // 3. Grounded concrete bridge piers spaced every ~10 units under elevated interior spans
+    let nextPierArc = 8.0;
+    for (let pointIndex = 1; pointIndex < points.length - 1; pointIndex++) {
+      if (arcLengths[pointIndex] < nextPierArc || totalLength - arcLengths[pointIndex] < 4.5) continue;
+      const deckY = elevations[pointIndex];
+      if (deckY <= groundElevationY + 0.22) continue;
+
+      nextPierArc = arcLengths[pointIndex] + 10.0;
+      const point = points[pointIndex];
+      const nextPoint = points[pointIndex + 1];
+      const prevPoint = points[pointIndex - 1];
+      const tangentX = nextPoint.x - prevPoint.x;
+      const tangentZ = nextPoint.z - prevPoint.z;
+      const tangentMag = Math.hypot(tangentX, tangentZ) || 1;
+      const forwardX = tangentX / tangentMag;
+      const forwardZ = tangentZ / tangentMag;
+      const rightX = -forwardZ;
+      const rightZ = forwardX;
+      const pierHeight = Math.max(0.18, deckY - 0.14);
+
+      appendLocalOrientedPrism(
+        soffitBuffers,
+        point.x,
+        pierHeight * 0.5,
+        point.z,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ,
+        0.38,
+        pierHeight,
+        Math.max(0.32, bridge.width * 0.62),
+      );
+    }
+  }
+
+  return {
+    soffit: finishSimpleGeometry(soffitBuffers),
+    asphalt: finishSimpleGeometry(asphaltBuffers),
+    parapets: finishSimpleGeometry(parapetBuffers),
+  };
+}
+
+/**
+ * Emits T-shaped concrete viaduct support columns beneath elevated Metro Line 1 tracks.
+ */
+export function buildViaductPiersGeometry(
+  flatXZ: readonly number[],
+  deckBottomY: number,
+  pierSpacing = 12,
+): CrucibleGeometry {
+  const pierBuffers = createSimpleGeometryBuffers();
+  if (flatXZ.length < 4) return finishSimpleGeometry(pierBuffers);
+
+  let nextPierDistance = pierSpacing * 0.5;
+  let traversedDistance = 0;
+
+  for (let offset = 0; offset + 3 < flatXZ.length; offset += 2) {
+    const startX = flatXZ[offset];
+    const startZ = flatXZ[offset + 1];
+    const endX = flatXZ[offset + 2];
+    const endZ = flatXZ[offset + 3];
+    const deltaX = endX - startX;
+    const deltaZ = endZ - startZ;
+    const spanLength = Math.hypot(deltaX, deltaZ);
+    if (spanLength < 0.2) continue;
+
+    const forwardX = deltaX / spanLength;
+    const forwardZ = deltaZ / spanLength;
+    const rightX = -forwardZ;
+    const rightZ = forwardX;
+
+    while (nextPierDistance <= traversedDistance + spanLength) {
+      const localDistance = nextPierDistance - traversedDistance;
+      const fraction = localDistance / spanLength;
+      const pierX = startX + deltaX * fraction;
+      const pierZ = startZ + deltaZ * fraction;
+
+      appendLocalOrientedPrism(
+        pierBuffers,
+        pierX,
+        deckBottomY * 0.5,
+        pierZ,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ,
+        0.44,
+        deckBottomY,
+        0.48,
+      );
+      appendLocalOrientedPrism(
+        pierBuffers,
+        pierX,
+        deckBottomY - 0.08,
+        pierZ,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ,
+        0.52,
+        0.18,
+        1.12,
+      );
+      nextPierDistance += pierSpacing;
+    }
+
+    traversedDistance += spanLength;
+  }
+
+  return finishSimpleGeometry(pierBuffers);
 }

@@ -1,56 +1,92 @@
-/* CodePawl Design System Tokens (sourced from ~/Documents/brand/theme/tokens.json) */
+/* Saigon Radar Design Tokens - Mini Metro / Mini Motorways (Day Paper + Night Ink) */
 :root {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-sans: "Inter", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
-  --radius-media: 6px;
-  --radius-chip: 6px;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-plate: 16px;
+  --radius-media: 10px;
+  --radius-chip: 8px;
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-panel: 20px;
   --radius-pill: 999px;
 
-  --bg: #ffffff;
-  --surface: #ffffff;
-  --surface-2: rgba(13, 13, 13, 0.04);
-  --surface-hover: rgba(13, 13, 13, 0.06);
-  --fg: #0d0d0d;
-  --muted: rgba(13, 13, 13, 0.60);
-  --subtle: rgba(13, 13, 13, 0.44);
-  --accent: #0d0d0d;
-  --action: #181818;
-  --action-fg: #ffffff;
-  --ok: #2e7d4f;
-  --warn: #b26a00;
-  --bad: #c0392b;
-  --metro: #0d0d0d;
-  --bad-soft: color-mix(in srgb, var(--bad) 12%, var(--surface));
-  --pin-shadow: 0 2px 8px rgba(13, 13, 13, 0.14);
-  --line: rgba(13, 13, 13, 0.10);
-  --elevation: 0 2px 6px rgba(0, 0, 0, 0.04), 0 18px 40px rgba(0, 0, 0, 0.08);
+  --bg: #f4f0e4;
+  --surface: #faf8f2;
+  --surface-solid: #ffffff;
+  --surface-2: #ede8da;
+  --surface-hover: #e5dfd0;
+  --fg: #2b2626;
+  --muted: #6b645c;
+  --subtle: #8c8478;
+  --accent: #1e63c6;
+  --action: #2b2626;
+  --action-hover: #1e63c6;
+  --action-fg: #faf8f2;
+  --ok: #1f9d55;
+  --ok-soft: rgba(31, 157, 85, 0.14);
+  --ok-border: rgba(31, 157, 85, 0.36);
+  --warn: #d97706;
+  --bad: #e6392e;
+  --bad-soft: rgba(230, 57, 46, 0.13);
+  --metro: #1e63c6;
+  --pin-shadow: 0 3px 10px rgba(43, 38, 38, 0.16);
+  --line: rgba(43, 38, 38, 0.12);
+  --line-strong: rgba(43, 38, 38, 0.22);
+  --elevation: 0 2px 6px rgba(43, 38, 38, 0.08), 0 10px 24px rgba(43, 38, 38, 0.10);
   --duration-fast: 120ms;
   --duration-base: 180ms;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+:root[data-theme="light"] {
+  --bg: #f4f0e4;
+  --surface: #faf8f2;
+  --surface-solid: #ffffff;
+  --surface-2: #ede8da;
+  --surface-hover: #e5dfd0;
+  --fg: #2b2626;
+  --muted: #6b645c;
+  --subtle: #8c8478;
+  --accent: #1e63c6;
+  --action: #2b2626;
+  --action-hover: #1e63c6;
+  --action-fg: #faf8f2;
+  --ok: #1f9d55;
+  --ok-soft: rgba(31, 157, 85, 0.14);
+  --ok-border: rgba(31, 157, 85, 0.36);
+  --warn: #d97706;
+  --bad: #e6392e;
+  --bad-soft: rgba(230, 57, 46, 0.13);
+  --metro: #1e63c6;
+  --pin-shadow: 0 3px 10px rgba(43, 38, 38, 0.16);
+  --line: rgba(43, 38, 38, 0.12);
+  --line-strong: rgba(43, 38, 38, 0.22);
+  --elevation: 0 2px 6px rgba(43, 38, 38, 0.08), 0 10px 24px rgba(43, 38, 38, 0.10);
+}
+
 :root[data-theme="dark"] {
-  --bg: #111114;
-  --surface: #18181c;
-  --surface-2: rgba(255, 255, 255, 0.05);
-  --surface-hover: rgba(255, 255, 255, 0.09);
-  --fg: #ffffff;
-  --muted: rgba(255, 255, 255, 0.64);
-  --subtle: rgba(255, 255, 255, 0.44);
-  --accent: #ffffff;
-  --action: #ffffff;
-  --action-fg: #0d0d0d;
-  --ok: #5fc48a;
-  --warn: #f0b34a;
-  --bad: #ee7a6c;
-  --metro: #ffffff;
-  --bad-soft: color-mix(in srgb, var(--bad) 18%, var(--surface));
-  --pin-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
-  --line: rgba(255, 255, 255, 0.12);
-  --elevation: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 44px rgba(0, 0, 0, 0.50);
+  --bg: #1e232b;
+  --surface: #252b35;
+  --surface-solid: #2b323e;
+  --surface-2: #313947;
+  --surface-hover: #3b4454;
+  --fg: #f3f0e8;
+  --muted: #9aa4b4;
+  --subtle: #6e788a;
+  --accent: #58a6ff;
+  --action: #f3f0e8;
+  --action-hover: #ffffff;
+  --action-fg: #1e232b;
+  --ok: #2ebd6b;
+  --ok-soft: rgba(46, 189, 107, 0.16);
+  --ok-border: rgba(46, 189, 107, 0.42);
+  --warn: #f29f2e;
+  --bad: #ef4b42;
+  --bad-soft: rgba(239, 75, 66, 0.16);
+  --metro: #3a86e8;
+  --pin-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --line: rgba(243, 240, 232, 0.10);
+  --line-strong: rgba(243, 240, 232, 0.18);
+  --elevation: 0 4px 14px rgba(0, 0, 0, 0.34), 0 18px 40px rgba(0, 0, 0, 0.48);
 }

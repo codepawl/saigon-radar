@@ -28,20 +28,20 @@ export interface MetroTrainState {
 }
 
 export const METRO_LINE_1_STATIONS: readonly MetroStation[] = [
-  { id: 'L1-01', name: 'Bến Thành', lat: 10.7709, lng: 106.6981, elevated: false },
-  { id: 'L1-02', name: 'Nhà hát Thành phố', lat: 10.7764, lng: 106.7031, elevated: false },
+  { id: 'L1-01', name: 'Ben Thanh', lat: 10.7709, lng: 106.6981, elevated: false },
+  { id: 'L1-02', name: 'Opera House', lat: 10.7764, lng: 106.7031, elevated: false },
   { id: 'L1-03', name: 'Ba Son', lat: 10.7819, lng: 106.7076, elevated: false },
-  { id: 'L1-04', name: 'Công viên Văn Thánh', lat: 10.7931, lng: 106.7163, elevated: true },
-  { id: 'L1-05', name: 'Tân Cảng', lat: 10.7988, lng: 106.7224, elevated: true },
-  { id: 'L1-06', name: 'Thảo Điền', lat: 10.8027, lng: 106.7336, elevated: true },
-  { id: 'L1-07', name: 'An Phú', lat: 10.8029, lng: 106.7429, elevated: true },
-  { id: 'L1-08', name: 'Rạch Chiếc', lat: 10.8065, lng: 106.7556, elevated: true },
-  { id: 'L1-09', name: 'Phước Long', lat: 10.8208, lng: 106.7623, elevated: true },
-  { id: 'L1-10', name: 'Bình Thái', lat: 10.8318, lng: 106.7654, elevated: true },
-  { id: 'L1-11', name: 'Thủ Đức', lat: 10.8449, lng: 106.7717, elevated: true },
-  { id: 'L1-12', name: 'Khu Công nghệ cao', lat: 10.8588, lng: 106.7889, elevated: true },
-  { id: 'L1-13', name: 'Đại học Quốc gia', lat: 10.8673, lng: 106.8031, elevated: true },
-  { id: 'L1-14', name: 'Bến xe Suối Tiên', lat: 10.8794, lng: 106.8141, elevated: true },
+  { id: 'L1-04', name: 'Van Thanh Park', lat: 10.7931, lng: 106.7163, elevated: true },
+  { id: 'L1-05', name: 'Tan Cang', lat: 10.7988, lng: 106.7224, elevated: true },
+  { id: 'L1-06', name: 'Thao Dien', lat: 10.8027, lng: 106.7336, elevated: true },
+  { id: 'L1-07', name: 'An Phu', lat: 10.8029, lng: 106.7429, elevated: true },
+  { id: 'L1-08', name: 'Rach Chiec', lat: 10.8065, lng: 106.7556, elevated: true },
+  { id: 'L1-09', name: 'Phuoc Long', lat: 10.8208, lng: 106.7623, elevated: true },
+  { id: 'L1-10', name: 'Binh Thai', lat: 10.8318, lng: 106.7654, elevated: true },
+  { id: 'L1-11', name: 'Thu Duc', lat: 10.8449, lng: 106.7717, elevated: true },
+  { id: 'L1-12', name: 'Hi-Tech Park', lat: 10.8588, lng: 106.7889, elevated: true },
+  { id: 'L1-13', name: 'National University', lat: 10.8673, lng: 106.8031, elevated: true },
+  { id: 'L1-14', name: 'Suoi Tien Terminal', lat: 10.8794, lng: 106.8141, elevated: true },
 ];
 
 const TRIP_DURATION_SEC = 29 * 60; // 29 minutes end-to-end
@@ -181,7 +181,7 @@ function buildTrainState(direction: 'outbound' | 'inbound', slot: number, elapse
     id: `metro-${direction}-${slot}`,
     code,
     direction,
-    directionLabel: isOut ? 'Bến Thành -> Suối Tiên' : 'Suối Tiên -> Bến Thành',
+    directionLabel: isOut ? 'Ben Thanh -> Suoi Tien' : 'Suoi Tien -> Ben Thanh',
     x: sample.x,
     z: sample.z,
     lat: sample.lat,

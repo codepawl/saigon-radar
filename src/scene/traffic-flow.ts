@@ -64,7 +64,7 @@ export function trafficSeverityColor(severity: TrafficSeverity): [number, number
 
 function cleanStopLabel(rawStopName: string): string {
   const trimmed = rawStopName.trim().replace(/\s+/g, ' ');
-  if (!trimmed) return 'Khu vực trung tâm';
+  if (!trimmed) return 'Central District';
   if (trimmed.length <= 22) return trimmed;
   return `${trimmed.slice(0, 21).trim()}...`;
 }
@@ -286,7 +286,7 @@ export function computeLiveTrafficFlow(
     const centerX = bucket.sumX / bucket.count;
     const centerZ = bucket.sumZ / bucket.count;
     const streetName = resolveLocationLabel?.(centerX, centerZ);
-    let bestLabel = streetName ? cleanStopLabel(streetName) : 'Khu vực trung tâm';
+    let bestLabel = streetName ? cleanStopLabel(streetName) : 'Central District';
     if (!streetName) {
       let bestLabelCount = -1;
       for (const [label, labelCount] of bucket.labelCounts.entries()) {

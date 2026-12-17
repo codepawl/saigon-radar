@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "bake:ebms": "node scripts/fetch-ebms-static.mjs",
     "bake:city": "node scripts/fetch-saigon-city.mjs",
+    "bake:region": "uv run --no-project --with overturemaps --with shapely python scripts/fetch-hcmc-region.py",
     "test": "vitest run",
     "deploy:dry": "pnpm build && wrangler deploy --dry-run --outdir dist-worker"
   },

@@ -16,25 +16,25 @@ const THUTHIEM_PORTAL = latLngToWorld(10.7684, 106.7034);
 export const CAMERA_PRESETS: readonly CameraPreset[] = [
   {
     id: 'overview',
-    label: 'Toàn cảnh',
+    label: 'Overview',
     eye: [Q1_CENTER.x - 165, 165, Q1_CENTER.z + 245],
     target: [Q1_CENTER.x + 38, 4, Q1_CENTER.z - 42],
   },
   {
     id: 'q1',
-    label: 'Quận 1 & Bến Thành',
+    label: 'District 1 & Ben Thanh',
     eye: [Q1_CENTER.x - 52, 46, Q1_CENTER.z + 64],
     target: [Q1_CENTER.x + 4, 2, Q1_CENTER.z - 4],
   },
   {
     id: 'bason',
-    label: 'Cầu Ba Son',
+    label: 'Ba Son Bridge',
     eye: [BASON_CENTER.x - 36, 21, BASON_CENTER.z + 42],
     target: [BASON_CENTER.x + 2, 4.5, BASON_CENTER.z],
   },
   {
     id: 'thuthiem',
-    label: 'Hầm Thủ Thiêm',
+    label: 'Thu Thiem Tunnel',
     eye: [THUTHIEM_PORTAL.x - 26, 28, THUTHIEM_PORTAL.z + 36],
     target: [THUTHIEM_PORTAL.x + 12, 1, THUTHIEM_PORTAL.z - 6],
   },
@@ -46,7 +46,7 @@ export const CAMERA_PRESETS: readonly CameraPreset[] = [
   },
   {
     id: 'cholon',
-    label: 'Chợ Lớn',
+    label: 'Cholon',
     eye: [CHOLON_CENTER.x - 56, 44, CHOLON_CENTER.z + 68],
     target: [CHOLON_CENTER.x, 1, CHOLON_CENTER.z],
   },
@@ -95,10 +95,34 @@ export function eyeFromOrbitState(state: OrbitCameraState): [number, number, num
   ];
 }
 
+export type RideCameraMode = 'chase' | 'front' | 'side' | 'orbit' | 'aerial' | 'wide';
+export type WaitStopCameraMode = 'curb' | 'street' | 'aerial';
+
+export interface RideTargetPose {
+  x: number;
+  y: number;
+  z: number;
+  headingRad: number;
+}
+
+export interface WaitStopTarget {
+  stopX: number;
+  stopY: number;
+  stopZ: number;
+  lookAtX: number;
+  lookAtZ: number;
+  mode: WaitStopCameraMode;
+}
+
 export class SaigonCameraRig {
   current: OrbitCameraState;
   desired: OrbitCameraState;
   private followTarget: [number, number, number] | null = null;
+  private rideTarget: RideTargetPose | null = null;
+  private rideMode: RideCameraMode = 'chase';
+  private waitStopTarget: WaitStopTarget | null = null;
+  private waitStopMode: WaitStopCameraMode = 'curb';
+  private rideOrbitYawOffset = 0.68;
   private activeKeys = new Set<string>();
   private pointers = new Map<number, { x: number; y: number }>();
   private primaryDragMode: 'pan' | 'orbit' | null = null;
@@ -123,6 +147,8 @@ export class SaigonCameraRig {
     const preset = CAMERA_PRESETS.find(item => item.id === presetId);
     if (!preset) return false;
     this.followTarget = null;
+    this.rideTarget = null;
+    this.waitStopTarget = null;
     const nextState = orbitFromEyeTarget(preset.eye, preset.target);
     let yawDelta = nextState.yaw - this.current.yaw;
     while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
@@ -169,7 +195,10 @@ export class SaigonCameraRig {
       this.followTarget = null;
       return;
     }
+    this.rideTarget = null;
     this.followTarget = [x, 1.2, z];
+    this.rideTarget = null;
+    this.waitStopTarget = null;
     this.desired.target = [x, 1.2, z];
     if (this.desired.distance > 75) {
       this.desired.distance = 34;
@@ -177,8 +206,46 @@ export class SaigonCameraRig {
     }
   }
 
+  setRideTarget(pose: RideTargetPose | null, mode?: RideCameraMode): void {
+    if (mode) {
+      this.rideMode = mode;
+    }
+    if (!pose) {
+      this.rideTarget = null;
+      return;
+    }
+    this.followTarget = null;
+    this.waitStopTarget = null;
+    this.rideTarget = pose;
+  }
+
+  setWaitStopTarget(target: WaitStopTarget | null): void {
+    if (!target) {
+      this.waitStopTarget = null;
+      return;
+    }
+    this.followTarget = null;
+    this.rideTarget = null;
+    this.waitStopMode = target.mode;
+    this.waitStopTarget = target;
+  }
+
+  getWaitStopMode(): WaitStopCameraMode {
+    return this.waitStopMode;
+  }
+
+  setRideMode(mode: RideCameraMode): void {
+    this.rideMode = mode;
+  }
+
+  getRideMode(): RideCameraMode {
+    return this.rideMode;
+  }
+
   private panByPixels(dx: number, dy: number): void {
     this.followTarget = null;
+    this.rideTarget = null;
+    this.waitStopTarget = null;
     this.onUserInteraction?.();
     const panScale = this.desired.distance * 0.00145;
     const rightX = Math.cos(this.desired.yaw);
@@ -387,6 +454,7 @@ export class SaigonCameraRig {
 
     if (moveForward !== 0 || moveRight !== 0) {
       this.followTarget = null;
+      this.rideTarget = null;
       this.onUserInteraction?.();
       const rightX = Math.cos(this.desired.yaw);
       const rightZ = -Math.sin(this.desired.yaw);
@@ -400,7 +468,88 @@ export class SaigonCameraRig {
       );
     }
 
-    if (this.followTarget) {
+    if (this.rideTarget) {
+      const targetPose = this.rideTarget;
+      this.desired.target[0] = targetPose.x;
+      this.desired.target[1] = targetPose.y + 0.45;
+      this.desired.target[2] = targetPose.z;
+
+      const behindYaw = Math.atan2(-Math.cos(targetPose.headingRad), Math.sin(targetPose.headingRad));
+      let desiredYaw = behindYaw;
+      let desiredPitch = 0.34;
+      let desiredDistance = 12.5;
+
+      if (this.rideMode === 'front') {
+        desiredYaw = Math.atan2(Math.cos(targetPose.headingRad), -Math.sin(targetPose.headingRad));
+        desiredPitch = 0.32;
+        desiredDistance = 12.0;
+      } else if (this.rideMode === 'side') {
+        desiredYaw = behindYaw + Math.PI * 0.32;
+        desiredPitch = 0.54;
+        desiredDistance = 14.5;
+      } else if (this.rideMode === 'orbit') {
+        this.rideOrbitYawOffset += dtSeconds * 0.24;
+        desiredYaw = behindYaw + this.rideOrbitYawOffset;
+        desiredPitch = 0.44;
+        desiredDistance = 18.0;
+      } else if (this.rideMode === 'aerial') {
+        desiredYaw = behindYaw + 0.48;
+        desiredPitch = 0.78;
+        desiredDistance = 48.0;
+      } else if (this.rideMode === 'wide') {
+        desiredYaw = behindYaw + 0.72;
+        desiredPitch = 0.44;
+        desiredDistance = 84.0;
+      }
+
+      const currentWrapped = Math.atan2(Math.sin(this.desired.yaw), Math.cos(this.desired.yaw));
+      let yawDifference = desiredYaw - currentWrapped;
+      while (yawDifference > Math.PI) yawDifference -= Math.PI * 2;
+      while (yawDifference < -Math.PI) yawDifference += Math.PI * 2;
+      this.desired.yaw = this.desired.yaw + yawDifference;
+      this.desired.pitch = desiredPitch;
+      this.desired.distance = desiredDistance;
+    } else if (this.waitStopTarget) {
+      const waitTarget = this.waitStopTarget;
+      const offsetX = waitTarget.lookAtX - waitTarget.stopX;
+      const offsetZ = waitTarget.lookAtZ - waitTarget.stopZ;
+      const offsetLength = Math.hypot(offsetX, offsetZ);
+      const directionX = offsetLength > 0.1 ? offsetX / offsetLength : 1;
+      const directionZ = offsetLength > 0.1 ? offsetZ / offsetLength : 0;
+      const lookYaw = Math.atan2(-directionX, -directionZ);
+
+      let targetLead = 2.0;
+      let desiredYaw = lookYaw + 0.18;
+      let desiredPitch = 0.30;
+      let desiredDistance = 14.5;
+      let targetHeightOffset = 0.45;
+
+      if (waitTarget.mode === 'street') {
+        targetLead = 6.0;
+        desiredYaw = lookYaw + 0.28;
+        desiredPitch = 0.44;
+        desiredDistance = 22.0;
+        targetHeightOffset = 0.5;
+      } else if (waitTarget.mode === 'aerial') {
+        targetLead = 9.0;
+        desiredYaw = lookYaw + 0.45;
+        desiredPitch = 0.78;
+        desiredDistance = 54.0;
+        targetHeightOffset = 0.4;
+      }
+
+      this.desired.target[0] = waitTarget.stopX + directionX * targetLead;
+      this.desired.target[1] = waitTarget.stopY + targetHeightOffset;
+      this.desired.target[2] = waitTarget.stopZ + directionZ * targetLead;
+
+      const currentWrapped = Math.atan2(Math.sin(this.desired.yaw), Math.cos(this.desired.yaw));
+      let yawDifference = desiredYaw - currentWrapped;
+      while (yawDifference > Math.PI) yawDifference -= Math.PI * 2;
+      while (yawDifference < -Math.PI) yawDifference += Math.PI * 2;
+      this.desired.yaw = this.desired.yaw + yawDifference;
+      this.desired.pitch = desiredPitch;
+      this.desired.distance = desiredDistance;
+    } else if (this.followTarget) {
       this.desired.target[0] = this.followTarget[0];
       this.desired.target[1] = this.followTarget[1];
       this.desired.target[2] = this.followTarget[2];

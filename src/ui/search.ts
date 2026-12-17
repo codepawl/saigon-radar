@@ -18,7 +18,7 @@ function normalizeText(value: string): string {
 export function queryRadarSearch(
   rawQuery: string,
   ebmsData: EbmsStaticData,
-  liveBuses: InterpolatedBus[],
+  liveBuses: readonly InterpolatedBus[],
   limit = 10,
 ): SearchMatch[] {
   const query = normalizeText(rawQuery);
@@ -32,7 +32,7 @@ export function queryRadarSearch(
       busMatches.push({
         kind: 'bus',
         bus,
-        label: `Xe ${bus.plate} (Tuyến ${bus.routeNo})`,
+        label: `Bus ${bus.plate} (Route ${bus.routeNo})`,
         meta: `${Math.round(bus.speedKmh)} km/h`,
       });
       if (busMatches.length >= (looksLikePlate ? 7 : 4)) break;
@@ -59,8 +59,8 @@ export function queryRadarSearch(
     .map(route => ({
       kind: 'route',
       route,
-      label: `Tuyến ${route.routeNo}: ${route.name}`,
-      meta: `${route.vars.length} chiều`,
+      label: `Route ${route.routeNo}: ${route.name}`,
+      meta: `${route.vars.length} ${route.vars.length === 1 ? 'direction' : 'directions'}`,
     }));
 
   const stopMatches: SearchMatch[] = [];
@@ -69,8 +69,8 @@ export function queryRadarSearch(
       stopMatches.push({
         kind: 'stop',
         stop,
-        label: `Trạm ${stop.name}`,
-        meta: stop.routes ? `Tuyến ${stop.routes}` : stop.zone,
+        label: `Stop ${stop.name}`,
+        meta: stop.routes ? `Routes ${stop.routes}` : stop.zone,
       });
       if (stopMatches.length >= 3) break;
     }

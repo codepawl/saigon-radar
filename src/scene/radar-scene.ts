@@ -1,16 +1,25 @@
 import { CrucibleRenderer, box, projectToScreen } from '@codepawlhq/crucible';
 import { latLngToWorld } from '../shared/geo.js';
 import { getMetroWorldTrack, type MetroTrainState } from '../shared/metro.js';
+import { TimelineFleetSimulator } from '../shared/timeline-sim.js';
 import type { TrafficSegment } from '../../worker/traffic.js';
 import { resolveSaigonAtmosphere, type SaigonAtmosphereSnapshot } from './atmosphere.js';
 import { SaigonCameraRig } from './camera-rig.js';
-import { FleetInterpolator, type InterpolatedBus } from './fleet-interpolator.js';
 import {
+  FleetInterpolator,
+  lerpAngleRadians,
+  stepSmoothVehiclePose,
+  type InterpolatedBus,
+  type VehiclePose3D,
+} from './fleet-interpolator.js';
+import {
+  buildCityBridgesGeometry,
   buildFlatPolygonsGeometry,
   buildLandZonesGeometry,
   buildRibbonsGeometry,
   buildRoadNetworkGeometry,
   buildTunnelPortalsGeometry,
+  buildViaductPiersGeometry,
   createDetailedBusMeshes,
   createDetailedMetroMeshes,
   createRadarRingGeometry,
@@ -18,7 +27,8 @@ import {
   extrudeBuildingsSplitGeometry,
   filterTreePointsAwayFromWater,
   isSegmentOnHeroBridge,
-  sampleBaSonDeckElevation,
+  sampleArchBridgeElevation,
+  type CityBridgeInput,
   type RoadPolylineInput,
   type TunnelPolylineInput,
 } from './geometry-builders.js';
@@ -97,6 +107,7 @@ export type SelectedEntity =
   | { kind: 'bus'; bus: InterpolatedBus; routeName: string }
   | { kind: 'metro'; train: MetroTrainState }
   | { kind: 'route'; route: RouteData }
+  | { kind: 'stop'; stop: StopData }
   | { kind: 'hotspot'; hotspot: TrafficHotspot };
 
 export type RadarOverlayIndicator =
@@ -135,6 +146,7 @@ export interface LayerVisibility {
   buses: boolean;
   metro: boolean;
   traffic: boolean;
+  stops: boolean;
 }
 
 const MAX_BUS_SLOTS = 1200;
@@ -191,16 +203,29 @@ function computePolygonBox(xz: number[]): WaterPolyEntry {
   return { xz, minX, maxX, minZ, maxZ };
 }
 
-const HERO_BRIDGE_DECKS: ReadonlyArray<{ id: string; ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> =
-  HERO_BRIDGE_SPANS.map(span => ({
-    id: span.id,
-    ax: span.start[0],
-    az: span.start[1],
-    bx: span.end[0],
-    bz: span.end[1],
-    yDeck: span.yDeck,
-    halfWidth: span.width * 1.15,
-  }));
+const HERO_BRIDGE_DECKS: ReadonlyArray<{
+  id: string;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  startElevation: number;
+  peakElevation: number;
+  endElevation: number;
+  yDeck: number;
+  halfWidth: number;
+}> = HERO_BRIDGE_SPANS.map(span => ({
+  id: span.id,
+  ax: span.start[0],
+  az: span.start[1],
+  bx: span.end[0],
+  bz: span.end[1],
+  startElevation: span.startElevation,
+  peakElevation: span.deckHeight,
+  endElevation: span.endElevation,
+  yDeck: span.yDeck,
+  halfWidth: span.width * 1.15,
+}));
 
 function pointToSegmentDistSq(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax;
@@ -291,8 +316,11 @@ export class SaigonRadarScene {
   private roadMarkingsPart: ScenePart;
   private tunnelPortalsPart: ScenePart;
   private tunnelPathsPart: ScenePart;
-  private bridgesPart: ScenePart;
+  private bridgesSoffitPart: ScenePart;
+  private bridgesAsphaltPart: ScenePart;
+  private bridgesParapetsPart: ScenePart;
   private metroViaductPart: ScenePart;
+  private metroViaductPiersPart: ScenePart;
   private selectedRoutePart: ScenePart | null = null;
   private landmarkTags: LandmarkTag[];
   private waterPolyEntries: WaterPolyEntry[] = [];
@@ -322,6 +350,7 @@ export class SaigonRadarScene {
   private trafficPool: ScenePart[] = [];
   private hotspotRingPool: ScenePart[] = [];
   private selectedHaloPart: ScenePart;
+  private stopTotemPart: ScenePart;
 
   private activeBuses: InterpolatedBus[] = [];
   private activeTrains: MetroTrainState[] = [];
@@ -340,22 +369,33 @@ export class SaigonRadarScene {
   };
   private lastTrafficComputeMs = 0;
   private trafficDirty = true;
-  private layers: LayerVisibility = { buses: true, metro: true, traffic: true };
+  private layers: LayerVisibility = { buses: true, metro: true, traffic: true, stops: true };
 
   private selectedBusPlate: string | null = null;
   private selectedMetroId: string | null = null;
+  private hoveredBusPlate: string | null = null;
+  private hoveredMetroId: string | null = null;
+  private lastHoverProbeMs = 0;
   private selectedHotspotId: string | null = null;
   private selectedHotspotSnapshot: TrafficHotspot | null = null;
+  private selectedStopId: number | null = null;
+  private selectedStopSnapshot: StopData | null = null;
   private selectedRouteId: number | null = null;
   private followBusPlate: string | null = null;
   private routeById = new Map<number, RouteData>();
   private previousIndicatorIds = new Set<string>();
+  private busVisualStates = new Map<string, VehiclePose3D & { lastSeenMs: number }>();
+  private metroHeadingStates = new Map<string, number>();
 
   private hourOverride: number | null = null;
+  private simulatedEpochMs: number | null = null;
+  private timelineSimulator: TimelineFleetSimulator;
+  private render3DEnabled = false;
   private lastAtmosphere: SaigonAtmosphereSnapshot | null = null;
   private rafId: number | null = null;
   private lastTickMs = 0;
   private detachInput: () => void;
+  private detachHoverInput: () => void;
   private resizeObserver: ResizeObserver;
   private destroyed = false;
 
@@ -364,11 +404,20 @@ export class SaigonRadarScene {
   onFrameStats?: (visibleBusCount: number) => void;
   onTrafficUpdate?: (summary: CityTrafficSummary, hotspots: readonly TrafficHotspot[]) => void;
   onRadarIndicators?: (indicators: readonly RadarOverlayIndicator[]) => void;
+  onBeforeFrame: ((deltaSeconds: number) => void) | null = null;
+  onLiveFrame?: (snapshot: {
+    buses: readonly InterpolatedBus[];
+    trains: readonly MetroTrainState[];
+    trafficRibbons: readonly LiveTrafficRibbon[];
+    hotspots: readonly TrafficHotspot[];
+    layers: LayerVisibility;
+    deltaSeconds: number;
+  }) => void;
 
   constructor(
     private canvas: HTMLCanvasElement,
     cityData: CityStaticData,
-    ebmsData: EbmsStaticData,
+    private ebmsData: EbmsStaticData,
     initialPreset = 'overview',
   ) {
     this.cameraRig = new SaigonCameraRig(initialPreset);
@@ -382,6 +431,7 @@ export class SaigonRadarScene {
       this.routeById.set(route.routeId, route);
     }
     this.interpolator.registerVariants(ebmsData.routes);
+    this.timelineSimulator = new TimelineFleetSimulator(ebmsData.routes, ebmsData.stops);
 
     // Procedural PBR textures (architectural clay ground, building facades + night windows, water ripples)
     const clayGroundTexture = createClayGroundTexture();
@@ -446,11 +496,11 @@ export class SaigonRadarScene {
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       material: {
         color: [0.22, 0.48, 0.68],
-        metallic: 0.25,
-        roughness: 0.16,
+        metallic: 0.40,
+        roughness: 0.08,
         emission: 0,
         normalMap: waterNormal,
-        normalScale: [0.65, 0.65],
+        normalScale: [0.85, 0.85],
       },
       castShadow: false,
       receiveShadow: true,
@@ -479,14 +529,14 @@ export class SaigonRadarScene {
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       material: {
         color: [0.97, 0.97, 0.98],
-        metallic: 0.12,
-        roughness: 0.62,
+        metallic: 0.20,
+        roughness: 0.46,
         emission: 0,
         emissiveColor: [1.0, 0.95, 0.85],
         map: facadeTextures.map,
         emissiveMap: facadeTextures.emissiveMap,
         normalMap: facadeTextures.normalMap,
-        normalScale: [0.7, 0.7],
+        normalScale: [0.85, 0.85],
       },
       castShadow: true,
       receiveShadow: true,
@@ -509,7 +559,7 @@ export class SaigonRadarScene {
     };
 
     const groundRoadInputs: RoadPolylineInput[] = [];
-    const bridgeRibbons: Array<{ xz: number[]; width: number }> = [];
+    const cityBridges: CityBridgeInput[] = [];
     const ROAD_CELL_SIZE = 4.5;
 
     const indexRoadSegment = (
@@ -562,7 +612,9 @@ export class SaigonRadarScene {
       if (kind === 'motorway' || kind === 'trunk') return isLink ? 1.02 : 1.62;
       if (kind === 'primary') return isLink ? 0.86 : 1.32;
       if (kind === 'secondary') return isLink ? 0.72 : 0.98;
+      if (kind === 'busway') return 0.86;
       if (kind === 'tertiary') return isLink ? 0.62 : 0.76;
+      if (kind === 'pedestrian') return 0.56;
       if (kind === 'living_street') return 0.46;
       if (kind === 'service') return 0.42;
       return 0.50;
@@ -578,7 +630,7 @@ export class SaigonRadarScene {
           ? isLink ? 3 : 5
           : road.kind === 'primary'
           ? isLink ? 2 : 4
-          : road.kind === 'secondary'
+          : road.kind === 'secondary' || road.kind === 'busway'
           ? 3
           : road.kind === 'tertiary'
           ? 2
@@ -599,6 +651,7 @@ export class SaigonRadarScene {
       }
 
       if (isBridge) {
+        let activeBridgeRun: number[] = [];
         for (let offset = 0; offset + 3 < road.xz.length; offset += 2) {
           const startX = road.xz[offset];
           const startZ = road.xz[offset + 1];
@@ -608,8 +661,18 @@ export class SaigonRadarScene {
             isSegmentOnHeroBridge(startX, startZ, endX, endZ, deck),
           );
           if (!onHeroBridge) {
-            bridgeRibbons.push({ xz: [startX, startZ, endX, endZ], width });
+            if (activeBridgeRun.length === 0) {
+              activeBridgeRun.push(startX, startZ, endX, endZ);
+            } else {
+              activeBridgeRun.push(endX, endZ);
+            }
+          } else if (activeBridgeRun.length >= 4) {
+            cityBridges.push({ xz: activeBridgeRun, width });
+            activeBridgeRun = [];
           }
+        }
+        if (activeBridgeRun.length >= 4) {
+          cityBridges.push({ xz: activeBridgeRun, width });
         }
       } else {
         groundRoadInputs.push({ xz: road.xz, width, tier, oneway: isOneway });
@@ -725,25 +788,52 @@ export class SaigonRadarScene {
       visible: tunnelGeoms.paths.indices.length > 0,
     };
 
-    const bridgesGeom = buildRibbonsGeometry(
-      bridgeRibbons.length > 0 ? bridgeRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
-      Y_BRIDGES,
-      0.22,
-      0.45,
-    );
-    this.bridgesPart = {
-      name: 'saigon-bridges',
-      geometry: bridgesGeom,
+    const heroBridgeEndpoints = HERO_BRIDGE_SPANS.flatMap(span => [
+      { x: span.start[0], z: span.start[1], elevated: span.startElevation > Y_ROADS + 0.1 },
+      { x: span.end[0], z: span.end[1], elevated: span.endElevation > Y_ROADS + 0.1 },
+    ]);
+    const cityBridgesGeom = buildCityBridgesGeometry(cityBridges, heroBridgeEndpoints, Y_ROADS, Y_BRIDGES);
+    this.bridgesSoffitPart = {
+      name: 'saigon-bridges-soffit',
+      geometry: cityBridgesGeom.soffit,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       material: {
-        color: [0.34, 0.35, 0.39],
-        metallic: 0.04,
-        roughness: 0.86,
+        color: [0.78, 0.80, 0.83],
+        metallic: 0.05,
+        roughness: 0.78,
         emission: 0,
       },
       castShadow: true,
       receiveShadow: true,
-      visible: bridgeRibbons.length > 0,
+      visible: cityBridgesGeom.soffit.indices.length > 0,
+    };
+    this.bridgesAsphaltPart = {
+      name: 'saigon-bridges-asphalt',
+      geometry: cityBridgesGeom.asphalt,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.30, 0.31, 0.34],
+        metallic: 0.0,
+        roughness: 0.90,
+        emission: 0,
+      },
+      castShadow: false,
+      receiveShadow: true,
+      visible: cityBridgesGeom.asphalt.indices.length > 0,
+    };
+    this.bridgesParapetsPart = {
+      name: 'saigon-bridges-parapets',
+      geometry: cityBridgesGeom.parapets,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.90, 0.91, 0.93],
+        metallic: 0.06,
+        roughness: 0.56,
+        emission: 0,
+      },
+      castShadow: true,
+      receiveShadow: true,
+      visible: cityBridgesGeom.parapets.indices.length > 0,
     };
 
     const metroTrack = getMetroWorldTrack();
@@ -773,6 +863,21 @@ export class SaigonRadarScene {
       castShadow: true,
       receiveShadow: true,
       visible: true,
+    };
+    const viaductPiersGeom = buildViaductPiersGeometry(elevatedFlatXZ, Y_METRO_VIADUCT - 0.16, 12);
+    this.metroViaductPiersPart = {
+      name: 'metro-line-1-viaduct-piers',
+      geometry: viaductPiersGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.76, 0.78, 0.82],
+        metallic: 0.04,
+        roughness: 0.82,
+        emission: 0,
+      },
+      castShadow: true,
+      receiveShadow: true,
+      visible: viaductPiersGeom.indices.length > 0,
     };
 
     // Instanced urban & park trees (1 draw call for up to 1,700 trees)
@@ -989,6 +1094,22 @@ export class SaigonRadarScene {
       visible: false,
     };
 
+    this.stopTotemPart = {
+      name: 'selected-stop-totem',
+      geometry: unitBox,
+      matrix: new Float32Array([0.06, 0, 0, 0, 0, 0.34, 0, 0, 0, 0, 0.06, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.20, 0.85, 0.62],
+        metallic: 0.25,
+        roughness: 0.28,
+        emission: 1.05,
+        emissiveColor: [0.20, 0.85, 0.62],
+      },
+      castShadow: false,
+      receiveShadow: false,
+      visible: false,
+    };
+
     const allParts = this.baseStaticParts();
     this.renderer = new CrucibleRenderer(canvas, allParts as never[], {
       world: true,
@@ -996,7 +1117,7 @@ export class SaigonRadarScene {
       depth: true,
       samples: 4,
       pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-      memoryBudgetMiB: 384,
+      memoryBudgetMiB: 1024,
       shadowBounds: { min: [-300, 0, -300], max: [300, 65, 300] },
     });
 
@@ -1004,6 +1125,80 @@ export class SaigonRadarScene {
     this.resizeObserver = new ResizeObserver(() => this.syncCanvasSize());
     this.resizeObserver.observe(canvas);
     this.detachInput = this.cameraRig.attach(canvas, (clientX, clientY) => this.handleCanvasClick(clientX, clientY));
+    const onHoverMove = (event: PointerEvent) => {
+      if (!this.render3DEnabled || event.buttons !== 0) {
+        this.hoveredBusPlate = null;
+        this.hoveredMetroId = null;
+        return;
+      }
+      const nowMs = performance.now();
+      if (nowMs - this.lastHoverProbeMs < 48) return;
+      this.lastHoverProbeMs = nowMs;
+
+      const bounds = canvas.getBoundingClientRect();
+      const pointerX = event.clientX - bounds.left;
+      const pointerY = event.clientY - bounds.top;
+      const cameraFrame = this.cameraRig.step(0);
+
+      let nearestDistance = 24;
+      let nextBusPlate: string | null = null;
+      let nextMetroId: string | null = null;
+
+      if (this.layers.buses) {
+        for (const bus of this.activeBuses) {
+          const elevation = this.resolveBusElevationY(bus.x, bus.z) + 0.22;
+          const projected = projectToScreen(
+            cameraFrame,
+            [bus.x, elevation, bus.z],
+            bounds.width,
+            bounds.height,
+            { world: true },
+          );
+          if (!projected.inFront) continue;
+          const screenDistance = Math.hypot(projected.x - pointerX, projected.y - pointerY);
+          if (screenDistance < nearestDistance) {
+            nearestDistance = screenDistance;
+            nextBusPlate = bus.plate;
+            nextMetroId = null;
+          }
+        }
+      }
+
+      if (this.layers.metro) {
+        for (const train of this.activeTrains) {
+          if (train.progress < 0.175) continue;
+          const projected = projectToScreen(
+            cameraFrame,
+            [train.x, Y_METRO_TRAIN + 0.30, train.z],
+            bounds.width,
+            bounds.height,
+            { world: true },
+          );
+          if (!projected.inFront) continue;
+          const screenDistance = Math.hypot(projected.x - pointerX, projected.y - pointerY);
+          if (screenDistance < nearestDistance) {
+            nearestDistance = screenDistance;
+            nextMetroId = train.id;
+            nextBusPlate = null;
+          }
+        }
+      }
+
+      this.hoveredBusPlate = nextBusPlate;
+      this.hoveredMetroId = nextMetroId;
+      canvas.style.cursor = nextBusPlate || nextMetroId ? 'pointer' : 'grab';
+    };
+    const onHoverLeave = () => {
+      this.hoveredBusPlate = null;
+      this.hoveredMetroId = null;
+      canvas.style.cursor = 'grab';
+    };
+    canvas.addEventListener('pointermove', onHoverMove);
+    canvas.addEventListener('pointerleave', onHoverLeave);
+    this.detachHoverInput = () => {
+      canvas.removeEventListener('pointermove', onHoverMove);
+      canvas.removeEventListener('pointerleave', onHoverLeave);
+    };
   }
 
   private syncCanvasSize(): void {
@@ -1018,8 +1213,50 @@ export class SaigonRadarScene {
     }
   }
 
+  setRender3DEnabled(enabled: boolean): void {
+    this.render3DEnabled = enabled;
+    if (enabled) {
+      this.syncCanvasSize();
+    } else {
+      this.hoveredBusPlate = null;
+      this.hoveredMetroId = null;
+    }
+  }
+
+  isRender3DEnabled(): boolean {
+    return this.render3DEnabled;
+  }
+
+  getActiveBuses(): readonly InterpolatedBus[] {
+    return this.activeBuses;
+  }
+
+  getActiveBusByPlate(plate: string): InterpolatedBus | undefined {
+    return this.activeBuses.find(bus => bus.plate === plate);
+  }
+
+  getActiveTrainById(trainId: string): MetroTrainState | undefined {
+    return this.activeTrains.find(train => train.id === trainId);
+  }
+
+  getLayers(): LayerVisibility {
+    return { ...this.layers };
+  }
+
   setHourOverride(hour: number | null): void {
     this.hourOverride = hour;
+  }
+
+  setSimulatedEpochMs(epochMs: number | null, forceTrafficRefresh = false): void {
+    const wasSimulating = this.simulatedEpochMs !== null;
+    const isSimulating = epochMs !== null;
+    if (wasSimulating !== isSimulating) {
+      this.busVisualStates.clear();
+      this.trafficDirty = true;
+    } else if (forceTrafficRefresh) {
+      this.trafficDirty = true;
+    }
+    this.simulatedEpochMs = epochMs;
   }
 
   setLayers(next: Partial<LayerVisibility>): void {
@@ -1054,13 +1291,17 @@ export class SaigonRadarScene {
     this.selectedMetroId = null;
     this.selectedHotspotId = null;
     this.selectedHotspotSnapshot = null;
+    this.selectedStopId = null;
+    this.selectedStopSnapshot = null;
     if (!plate) {
       this.followBusPlate = null;
       this.setSelectedRoute(null);
       this.onSelect?.(null);
       return;
     }
-    const found = this.activeBuses.find(bus => bus.plate === plate);
+    const found =
+      this.activeBuses.find(bus => bus.plate === plate) ??
+      this.interpolator.sampleAll(Date.now(), null).find(bus => bus.plate === plate);
     if (found) {
       const route = this.routeById.get(found.routeId);
       this.setSelectedRoute(found.routeId, false, found.varId);
@@ -1075,6 +1316,8 @@ export class SaigonRadarScene {
     this.selectedBusPlate = null;
     this.selectedHotspotId = null;
     this.selectedHotspotSnapshot = null;
+    this.selectedStopId = null;
+    this.selectedStopSnapshot = null;
     this.selectedMetroId = trainId;
     this.followBusPlate = null;
     this.setSelectedRoute(null);
@@ -1094,6 +1337,8 @@ export class SaigonRadarScene {
   selectHotspotById(hotspotId: string | null, flyTo = true): void {
     this.selectedBusPlate = null;
     this.selectedMetroId = null;
+    this.selectedStopId = null;
+    this.selectedStopSnapshot = null;
     this.selectedHotspotId = hotspotId;
     this.followBusPlate = null;
     this.setSelectedRoute(null);
@@ -1110,6 +1355,29 @@ export class SaigonRadarScene {
       }
       this.onSelect?.({ kind: 'hotspot', hotspot });
     }
+  }
+
+  selectStopById(stopId: number | null, flyTo = false): void {
+    this.selectedBusPlate = null;
+    this.selectedMetroId = null;
+    this.selectedHotspotId = null;
+    this.selectedHotspotSnapshot = null;
+    this.followBusPlate = null;
+    this.setSelectedRoute(null);
+    if (stopId === null) {
+      this.selectedStopId = null;
+      this.selectedStopSnapshot = null;
+      this.onSelect?.(null);
+      return;
+    }
+    const stop = this.ebmsData.stops[String(stopId)];
+    if (!stop) return;
+    this.selectedStopId = stop.id;
+    this.selectedStopSnapshot = stop;
+    if (flyTo) {
+      this.cameraRig.flyToPoint(stop.x, stop.z, 24, 0.72);
+    }
+    this.onSelect?.({ kind: 'stop', stop });
   }
 
   setFollowBus(plate: string | null): void {
@@ -1219,7 +1487,7 @@ export class SaigonRadarScene {
     rawHeadingRad: number,
   ): { x: number; z: number; headingRad: number; hiddenUnderground: boolean; onRoad: boolean } {
     const ROAD_CELL_SIZE = 4.5;
-    const MAX_SNAP_RADIUS = 2.6;
+    const MAX_SNAP_RADIUS = 0.65;
     const BUS_HALF_WIDTH = 0.215;
 
     const busDirX = Math.cos(rawHeadingRad);
@@ -1248,17 +1516,17 @@ export class SaigonRadarScene {
               : 0;
           const projX = segment.ax + param * segDx;
           const projZ = segment.az + param * segDz;
-          const dist = Math.hypot(rawX - projX, rawZ - projZ);
-          if (dist > MAX_SNAP_RADIUS) continue;
+          const snapDistance = Math.hypot(rawX - projX, rawZ - projZ);
+          if (snapDistance > MAX_SNAP_RADIUS) continue;
 
           const dot = busDirX * segment.unitX + busDirZ * segment.unitZ;
           const absDot = Math.abs(dot);
-          if (absDot < 0.30) continue;
+          if (absDot < 0.45) continue;
 
-          // Strongly prefer legal one-way travel direction on divided carriageways
-          const wrongWayPenalty = segment.oneway && dot < 0.20 ? 3.2 : 0;
+          // Gently prefer legal one-way travel direction without yanking across wide divided carriageways
+          const wrongWayPenalty = segment.oneway && dot < 0.20 ? 0.5 : 0;
           const headingPenalty = (1 - absDot) * 1.4;
-          const score = dist + wrongWayPenalty + headingPenalty;
+          const score = snapDistance + wrongWayPenalty + headingPenalty;
 
           if (score < bestScore) {
             bestScore = score;
@@ -1399,19 +1667,23 @@ export class SaigonRadarScene {
   private resolveBusElevationY(px: number, pz: number): number {
     for (const heroBridge of HERO_BRIDGE_DECKS) {
       if (pointToSegmentDistSq(px, pz, heroBridge.ax, heroBridge.az, heroBridge.bx, heroBridge.bz) <= heroBridge.halfWidth * heroBridge.halfWidth) {
-        if (heroBridge.id === 'bason') {
-          const deltaX = heroBridge.bx - heroBridge.ax;
-          const deltaZ = heroBridge.bz - heroBridge.az;
-          const spanSquared = deltaX * deltaX + deltaZ * deltaZ;
-          const fractionT =
-            spanSquared > 1e-6 ? ((px - heroBridge.ax) * deltaX + (pz - heroBridge.az) * deltaZ) / spanSquared : 0;
-          return sampleBaSonDeckElevation(fractionT) + 0.04;
-        }
-        return heroBridge.yDeck;
+        const deltaX = heroBridge.bx - heroBridge.ax;
+        const deltaZ = heroBridge.bz - heroBridge.az;
+        const spanSquared = deltaX * deltaX + deltaZ * deltaZ;
+        const fractionT =
+          spanSquared > 1e-6 ? ((px - heroBridge.ax) * deltaX + (pz - heroBridge.az) * deltaZ) / spanSquared : 0;
+        return (
+          sampleArchBridgeElevation(
+            fractionT,
+            heroBridge.startElevation,
+            heroBridge.peakElevation,
+            heroBridge.endElevation,
+          ) + 0.04
+        );
       }
     }
     if (this.isPointInWater(px, pz)) {
-      return Y_BRIDGES + 0.01;
+      return Y_BRIDGES + 0.02;
     }
     return Y_BUS;
   }
@@ -1430,8 +1702,11 @@ export class SaigonRadarScene {
       this.roadMarkingsPart,
       this.tunnelPortalsPart,
       this.tunnelPathsPart,
-      this.bridgesPart,
+      this.bridgesSoffitPart,
+      this.bridgesAsphaltPart,
+      this.bridgesParapetsPart,
       this.metroViaductPart,
+      this.metroViaductPiersPart,
       ...this.treeParts,
       ...this.landmarkTags.map(tag => tag.part),
       ...this.busBodyPool,
@@ -1445,12 +1720,14 @@ export class SaigonRadarScene {
       ...this.trafficPool,
       ...this.hotspotRingPool,
       this.selectedHaloPart,
+      this.stopTotemPart,
     ];
   }
 
   private currentVietnamHour(): number {
     if (this.hourOverride !== null) return this.hourOverride;
-    const now = new Date(Date.now() + 7 * 3600 * 1000);
+    const clockEpochMs = this.simulatedEpochMs ?? Date.now();
+    const now = new Date(clockEpochMs + 7 * 3600 * 1000);
     return now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
   }
 
@@ -1510,10 +1787,13 @@ export class SaigonRadarScene {
       this.selectMetroById(pickedTrain.id, false);
       return;
     }
-    if (this.selectedBusPlate || this.selectedMetroId || this.selectedHotspotId) {
+    if (this.selectedBusPlate || this.selectedMetroId || this.selectedHotspotId || this.selectedStopId !== null) {
       this.selectedBusPlate = null;
       this.selectedMetroId = null;
       this.selectedHotspotId = null;
+      this.selectedHotspotSnapshot = null;
+      this.selectedStopId = null;
+      this.selectedStopSnapshot = null;
       this.followBusPlate = null;
       this.setSelectedRoute(null);
       this.onSelect?.(null);
@@ -1548,6 +1828,7 @@ export class SaigonRadarScene {
   }
 
   private renderOneFrame(dtSeconds: number): void {
+    this.onBeforeFrame?.(dtSeconds);
     const nowMs = Date.now();
     const hour = this.currentVietnamHour();
     const atmosphere = resolveSaigonAtmosphere(hour);
@@ -1555,8 +1836,125 @@ export class SaigonRadarScene {
     this.onThemeChange?.(atmosphere.uiTheme, atmosphere);
     this.lastAtmosphere = atmosphere;
 
-    const dirtyParts: ScenePart[] = [];
+    const routeFilter = this.selectedRouteId !== null && !this.selectedBusPlate
+      ? this.routeById.get(this.selectedRouteId)?.routeNo ?? null
+      : null;
+    const rawLiveProbes =
+      this.simulatedEpochMs !== null
+        ? this.timelineSimulator.sampleAtEpochMs(this.simulatedEpochMs)
+        : this.interpolator.sampleAll(nowMs, null);
+    const allLiveProbes = rawLiveProbes.filter(
+      bus => bus.x >= -4900 && bus.x <= 9600 && bus.z >= -8400 && bus.z <= 5800,
+    );
 
+    const filteredLiveBuses = this.layers.buses
+      ? routeFilter
+        ? allLiveProbes.filter(bus => bus.routeNo.toLowerCase() === routeFilter.toLowerCase())
+        : allLiveProbes
+      : [];
+
+    // Lock 2D Tactical Radar buses directly onto exact route polylines (zero lateral Overture snap or chord-cutting).
+    // Only snap and elevate 3D meshes onto Overture decks when Dedicated Crucible 3D view is active.
+    const activeElevations: number[] = [];
+    if (!this.render3DEnabled) {
+      this.activeBuses = filteredLiveBuses;
+      this.busVisualStates.clear();
+    } else {
+      const snappedActiveBuses: InterpolatedBus[] = [];
+      const isSimulatedReplay = this.simulatedEpochMs !== null;
+      const elevationAlpha = 1 - Math.exp(-Math.min(0.15, dtSeconds) * 10);
+      for (const bus of filteredLiveBuses) {
+        const inDetailedCore = bus.x >= -770 && bus.x <= 820 && bus.z >= -650 && bus.z <= 620;
+        let targetX = bus.x;
+        let targetZ = bus.z;
+        let targetHeading = bus.headingRad;
+        let targetElevationY = Y_BUS;
+        if (inDetailedCore) {
+          const snapped = this.snapBusToRoadLane(bus.x, bus.z, bus.headingRad);
+          if (snapped.hiddenUnderground) continue;
+          targetX = snapped.x;
+          targetZ = snapped.z;
+          targetHeading = snapped.headingRad;
+          targetElevationY = this.resolveBusElevationY(targetX, targetZ);
+        }
+        const previousState = this.busVisualStates.get(bus.plate) ?? null;
+        const smoothedPose = isSimulatedReplay
+          ? {
+              x: targetX,
+              y: previousState
+                ? previousState.y + (targetElevationY - previousState.y) * elevationAlpha
+                : targetElevationY,
+              z: targetZ,
+              headingRad: targetHeading,
+            }
+          : stepSmoothVehiclePose(
+              previousState,
+              { x: targetX, y: targetElevationY, z: targetZ, headingRad: targetHeading },
+              dtSeconds,
+            );
+        this.busVisualStates.set(bus.plate, { ...smoothedPose, lastSeenMs: nowMs });
+        snappedActiveBuses.push({
+          ...bus,
+          x: smoothedPose.x,
+          z: smoothedPose.z,
+          headingRad: smoothedPose.headingRad,
+        });
+        activeElevations.push(smoothedPose.y);
+      }
+      for (const [plate, visualState] of this.busVisualStates.entries()) {
+        if (nowMs - visualState.lastSeenMs > 15000) {
+          this.busVisualStates.delete(plate);
+        }
+      }
+      this.activeBuses = snappedActiveBuses;
+    }
+    const busCount = Math.min(MAX_BUS_SLOTS, this.activeBuses.length);
+
+    // Refresh probe-derived live traffic flow corridors & congestion hotspots smoothly (~850ms cadence)
+    if (this.trafficDirty || nowMs - this.lastTrafficComputeMs >= 850) {
+      const flowResult = computeLiveTrafficFlow(
+        allLiveProbes,
+        (routeId, varId) => this.interpolator.getVariantLookup(routeId, varId),
+        this.simulatedEpochMs !== null ? [] : this.trafficSegments,
+        MAX_TRAFFIC_SLOTS,
+        MAX_HOTSPOT_RINGS,
+        (positionX, positionZ) => this.resolveStreetLabelAt(positionX, positionZ),
+      );
+      this.computedTrafficRibbons = flowResult.ribbons;
+      this.computedHotspots = flowResult.hotspots;
+      this.trafficSummary = flowResult.summary;
+      this.lastTrafficComputeMs = nowMs;
+      this.trafficDirty = false;
+      if (this.selectedHotspotSnapshot) {
+        const refreshed = flowResult.hotspots.find(
+          item =>
+            item.id === this.selectedHotspotId ||
+            Math.hypot(item.x - this.selectedHotspotSnapshot!.x, item.z - this.selectedHotspotSnapshot!.z) < 14,
+        );
+        if (refreshed) {
+          this.selectedHotspotId = refreshed.id;
+          this.selectedHotspotSnapshot = refreshed;
+          this.onSelect?.({ kind: 'hotspot', hotspot: refreshed });
+        }
+      }
+      this.onTrafficUpdate?.(this.trafficSummary, this.computedHotspots);
+    }
+
+    this.onLiveFrame?.({
+      buses: this.activeBuses,
+      trains: this.activeTrains,
+      trafficRibbons: this.computedTrafficRibbons,
+      hotspots: this.computedHotspots,
+      layers: { ...this.layers },
+      deltaSeconds: dtSeconds,
+    });
+
+    if (!this.render3DEnabled) {
+      this.onFrameStats?.(busCount);
+      return;
+    }
+
+    const dirtyParts: ScenePart[] = [];
     this.groundPart.material.color = atmosphere.groundColor;
     this.landZonesPart.material.color = [
       0.16 + 0.84 * atmosphere.daylight,
@@ -1593,10 +1991,21 @@ export class SaigonRadarScene {
       0.28 + 0.72 * atmosphere.daylight,
     ];
     this.tunnelPathsPart.material.emission = 0.05 + atmosphere.nightFactor * 0.14;
-    this.bridgesPart.material.color = [
-      asphaltColor[0] * 1.12,
-      asphaltColor[1] * 1.12,
-      asphaltColor[2] * 1.14,
+    this.bridgesSoffitPart.material.color = [
+      0.22 + 0.56 * atmosphere.daylight,
+      0.24 + 0.56 * atmosphere.daylight,
+      0.28 + 0.55 * atmosphere.daylight,
+    ];
+    this.bridgesAsphaltPart.material.color = asphaltColor;
+    this.bridgesParapetsPart.material.color = [
+      0.42 + 0.48 * atmosphere.daylight,
+      0.44 + 0.47 * atmosphere.daylight,
+      0.48 + 0.45 * atmosphere.daylight,
+    ];
+    this.metroViaductPiersPart.material.color = [
+      0.22 + 0.54 * atmosphere.daylight,
+      0.24 + 0.54 * atmosphere.daylight,
+      0.28 + 0.54 * atmosphere.daylight,
     ];
     dirtyParts.push(
       this.groundPart,
@@ -1611,7 +2020,10 @@ export class SaigonRadarScene {
       this.roadMarkingsPart,
       this.tunnelPortalsPart,
       this.tunnelPathsPart,
-      this.bridgesPart,
+      this.bridgesSoffitPart,
+      this.bridgesAsphaltPart,
+      this.bridgesParapetsPart,
+      this.metroViaductPiersPart,
     );
 
     const nightFactor = atmosphere.nightFactor;
@@ -1626,61 +2038,6 @@ export class SaigonRadarScene {
       dirtyParts.push(tag.part);
     }
 
-    const routeFilter = this.selectedRouteId !== null && !this.selectedBusPlate
-      ? this.routeById.get(this.selectedRouteId)?.routeNo ?? null
-      : null;
-    const allLiveProbes = this.interpolator
-      .sampleAll(nowMs, null)
-      .filter(bus => Math.abs(bus.x) <= 880 && Math.abs(bus.z) <= 880);
-
-    // Constrain every visible bus onto its exact legal rendered road lane & heading (hiding underground tunnel buses)
-    const snappedActiveBuses: InterpolatedBus[] = [];
-    if (this.layers.buses) {
-      for (const bus of allLiveProbes) {
-        if (routeFilter && bus.routeNo.toLowerCase() !== routeFilter.toLowerCase()) continue;
-        const snapped = this.snapBusToRoadLane(bus.x, bus.z, bus.headingRad);
-        if (snapped.hiddenUnderground) continue;
-        snappedActiveBuses.push({
-          ...bus,
-          x: snapped.x,
-          z: snapped.z,
-          headingRad: snapped.headingRad,
-        });
-      }
-    }
-    this.activeBuses = snappedActiveBuses;
-    const busCount = Math.min(MAX_BUS_SLOTS, this.activeBuses.length);
-
-    // Refresh probe-derived live traffic flow corridors & congestion hotspots smoothly (~850ms cadence)
-    if (this.trafficDirty || nowMs - this.lastTrafficComputeMs >= 850) {
-      const flowResult = computeLiveTrafficFlow(
-        allLiveProbes,
-        (routeId, varId) => this.interpolator.getVariantLookup(routeId, varId),
-        this.trafficSegments,
-        MAX_TRAFFIC_SLOTS,
-        MAX_HOTSPOT_RINGS,
-        (positionX, positionZ) => this.resolveStreetLabelAt(positionX, positionZ),
-      );
-      this.computedTrafficRibbons = flowResult.ribbons;
-      this.computedHotspots = flowResult.hotspots;
-      this.trafficSummary = flowResult.summary;
-      this.lastTrafficComputeMs = nowMs;
-      this.trafficDirty = false;
-      if (this.selectedHotspotSnapshot) {
-        const refreshed = flowResult.hotspots.find(
-          item =>
-            item.id === this.selectedHotspotId ||
-            Math.hypot(item.x - this.selectedHotspotSnapshot!.x, item.z - this.selectedHotspotSnapshot!.z) < 14,
-        );
-        if (refreshed) {
-          this.selectedHotspotId = refreshed.id;
-          this.selectedHotspotSnapshot = refreshed;
-          this.onSelect?.({ kind: 'hotspot', hotspot: refreshed });
-        }
-      }
-      this.onTrafficUpdate?.(this.trafficSummary, this.computedHotspots);
-    }
-
     let followBus: InterpolatedBus | null = null;
     let selectedBusRef: InterpolatedBus | null = null;
     for (let i = 0; i < MAX_BUS_SLOTS; i++) {
@@ -1692,11 +2049,12 @@ export class SaigonRadarScene {
       if (i < busCount) {
         const bus = this.activeBuses[i];
         const isSelected = bus.plate === this.selectedBusPlate;
+        const isHovered = bus.plate === this.hoveredBusPlate;
         if (isSelected) selectedBusRef = bus;
         if (this.followBusPlate && bus.plate === this.followBusPlate) {
           followBus = bus;
         }
-        const scale = isSelected ? 1.24 : 1.04;
+        const scale = isSelected ? 1.24 : isHovered ? 1.16 : 1.04;
         const speedSeverity = classifyTrafficSpeed(bus.speedKmh);
         const liveryColor = routeColorFromNo(bus.routeNo);
         const trafficTint = trafficSeverityColor(speedSeverity);
@@ -1708,7 +2066,7 @@ export class SaigonRadarScene {
               liveryColor[2] * 0.58 + trafficTint[2] * 0.42,
             ]
           : liveryColor;
-        const busY = this.resolveBusElevationY(bus.x, bus.z);
+        const busY = activeElevations[i] ?? this.resolveBusElevationY(bus.x, bus.z);
 
         bodyPart.visible = true;
         trimPart.visible = true;
@@ -1755,15 +2113,23 @@ export class SaigonRadarScene {
       // Hide trains while running inside the underground District 1 tunnel (Ben Thanh -> Rach Thi Nghe portal, progress < 0.175)
       if (train && train.progress >= 0.175) {
         const isSelected = train.id === this.selectedMetroId;
+        const isHovered = train.id === this.hoveredMetroId;
         if (isSelected) selectedTrainRef = train;
-        const scale = isSelected ? 1.22 : 1.02;
+        const scale = isSelected ? 1.22 : isHovered ? 1.16 : 1.02;
+        const previousHeading = this.metroHeadingStates.get(train.id);
+        const headingAlpha = 1 - Math.exp(-Math.max(0, Math.min(0.15, dtSeconds)) * 5.5);
+        const smoothedTrainHeading =
+          previousHeading === undefined
+            ? train.headingRad
+            : lerpAngleRadians(previousHeading, train.headingRad, headingAlpha);
+        this.metroHeadingStates.set(train.id, smoothedTrainHeading);
 
         bodyPart.visible = true;
         trimPart.visible = true;
         headPart.visible = true;
         tailPart.visible = true;
 
-        writeYawMatrix(bodyPart.matrix, train.x, Y_METRO_TRAIN, train.z, train.headingRad, scale);
+        writeYawMatrix(bodyPart.matrix, train.x, Y_METRO_TRAIN, train.z, smoothedTrainHeading, scale);
         trimPart.matrix.set(bodyPart.matrix);
         headPart.matrix.set(bodyPart.matrix);
         tailPart.matrix.set(bodyPart.matrix);
@@ -1782,11 +2148,12 @@ export class SaigonRadarScene {
       }
     }
 
-    // Render live arterial traffic flow ribbons strictly clamped inside rendered road curbs
+    // Render sleek low-profile congestion indicators strictly on slow/congested arterial corridors
     let trafficSlot = 0;
     if (this.layers.traffic && this.computedTrafficRibbons.length > 0) {
       for (const ribbon of this.computedTrafficRibbons) {
         if (trafficSlot >= MAX_TRAFFIC_SLOTS) break;
+        if (ribbon.severity === 'smooth' || ribbon.speedKmh >= 16) continue;
         const midX = (ribbon.ax + ribbon.bx) * 0.5;
         const midZ = (ribbon.az + ribbon.bz) * 0.5;
         const roadHalfWidth = this.resolveRoadHalfWidthAt(midX, midZ);
@@ -1795,14 +2162,14 @@ export class SaigonRadarScene {
         part.visible = true;
         const deckElevation = this.resolveBusElevationY(midX, midZ);
         const ribbonY = deckElevation > Y_BUS + 0.05 ? deckElevation + 0.015 : Y_TRAFFIC;
-        const desiredWidth = ribbon.severity === 'congested' ? 0.78 : ribbon.severity === 'busy' ? 0.66 : 0.54;
-        const ribbonWidth = Math.max(0.28, Math.min(desiredWidth, roadHalfWidth * 1.15));
+        const desiredWidth = ribbon.severity === 'congested' ? 0.24 : 0.16;
+        const ribbonWidth = Math.max(0.14, Math.min(desiredWidth, roadHalfWidth * 0.45));
         writeRibbonSegmentMatrix(part.matrix, ribbon.ax, ribbon.az, ribbon.bx, ribbon.bz, ribbonY, ribbonWidth);
         const color = trafficSeverityColor(ribbon.severity);
         part.material.color = color;
         part.material.emissiveColor = color;
         part.material.emission =
-          (ribbon.severity === 'congested' ? 0.56 : ribbon.severity === 'busy' ? 0.42 : 0.28) + nightFactor * 0.55;
+          (ribbon.severity === 'congested' ? 0.24 : 0.14) + nightFactor * 0.24;
         dirtyParts.push(part);
       }
     }
@@ -1814,22 +2181,27 @@ export class SaigonRadarScene {
       }
     }
 
-    // Pulsing 3D radar rings around live congestion hotspots
+    // Subtle compact 3D beacon rings strictly around congested or selected hotspots
     const pulseTimeSec = nowMs * 0.001;
-    const activeHotspots = this.layers.traffic ? this.computedHotspots : [];
+    const activeHotspots = this.layers.traffic
+      ? this.computedHotspots.filter(
+          hotspot => hotspot.severity === 'congested' || hotspot.id === this.selectedHotspotId,
+        )
+      : [];
     for (let i = 0; i < MAX_HOTSPOT_RINGS; i++) {
       const ringPart = this.hotspotRingPool[i];
       if (i < activeHotspots.length) {
         const hotspot = activeHotspots[i];
-        const phase = (pulseTimeSec * 0.85 + i * 0.27) % 1;
-        const ringScale = 1.6 + phase * 3.4;
+        const isSelectedHotspot = hotspot.id === this.selectedHotspotId;
+        const phase = (pulseTimeSec * 0.72 + i * 0.27) % 1;
+        const ringScale = isSelectedHotspot ? 1.1 + phase * 1.2 : 0.65 + phase * 0.75;
         const hotspotY = Math.max(Y_HALO, this.resolveBusElevationY(hotspot.x, hotspot.z) + 0.03);
         const color = trafficSeverityColor(hotspot.severity);
         ringPart.visible = true;
         writeYawMatrix(ringPart.matrix, hotspot.x, hotspotY, hotspot.z, 0, ringScale);
         ringPart.material.color = color;
         ringPart.material.emissiveColor = color;
-        ringPart.material.emission = (1 - phase * 0.65) * (0.95 + nightFactor * 0.7);
+        ringPart.material.emission = (1 - phase * 0.65) * (0.42 + nightFactor * 0.35);
         dirtyParts.push(ringPart);
       } else if (ringPart.visible !== false) {
         ringPart.visible = false;
@@ -1839,6 +2211,7 @@ export class SaigonRadarScene {
 
     // Selected target 3D lock-on radar halo (always elevated above selected route ribbon so it stays crisp)
     const selectedHotspotRef = this.selectedHotspotSnapshot;
+    const selectedStopRef = this.selectedStopSnapshot;
     if (selectedBusRef) {
       const haloScale = 1.25 + Math.sin(pulseTimeSec * 4.5) * 0.24;
       const haloY = Math.max(Y_SELECTED_ROUTE + 0.035, this.resolveBusElevationY(selectedBusRef.x, selectedBusRef.z) + 0.08);
@@ -1867,9 +2240,34 @@ export class SaigonRadarScene {
       this.selectedHaloPart.material.emissiveColor = haloColor;
       this.selectedHaloPart.material.emission = 1.35 + nightFactor * 0.65;
       dirtyParts.push(this.selectedHaloPart);
+    } else if (selectedStopRef) {
+      const haloScale = 0.52 + Math.sin(pulseTimeSec * 3.8) * 0.08;
+      const haloY = Math.max(Y_SELECTED_ROUTE + 0.035, this.resolveBusElevationY(selectedStopRef.x, selectedStopRef.z) + 0.06);
+      const emeraldColor: [number, number, number] = [0.20, 0.85, 0.62];
+      this.selectedHaloPart.visible = true;
+      writeYawMatrix(this.selectedHaloPart.matrix, selectedStopRef.x, haloY, selectedStopRef.z, 0, haloScale);
+      this.selectedHaloPart.material.color = emeraldColor;
+      this.selectedHaloPart.material.emissiveColor = emeraldColor;
+      this.selectedHaloPart.material.emission = 1.25 + nightFactor * 0.65;
+      dirtyParts.push(this.selectedHaloPart);
     } else if (this.selectedHaloPart.visible !== false) {
       this.selectedHaloPart.visible = false;
       dirtyParts.push(this.selectedHaloPart);
+    }
+
+    if (selectedStopRef) {
+      const totemBaseY = Math.max(Y_ROADS, this.resolveBusElevationY(selectedStopRef.x, selectedStopRef.z) - 0.14);
+      this.stopTotemPart.visible = true;
+      this.stopTotemPart.matrix[0] = 0.06;
+      this.stopTotemPart.matrix[5] = 0.34;
+      this.stopTotemPart.matrix[10] = 0.06;
+      this.stopTotemPart.matrix[12] = selectedStopRef.x;
+      this.stopTotemPart.matrix[13] = totemBaseY + 0.17;
+      this.stopTotemPart.matrix[14] = selectedStopRef.z;
+      dirtyParts.push(this.stopTotemPart);
+    } else if (this.stopTotemPart.visible !== false) {
+      this.stopTotemPart.visible = false;
+      dirtyParts.push(this.stopTotemPart);
     }
 
     this.renderer.updateParts(dirtyParts as never[], { shadows: false, checks: false });
@@ -2082,6 +2480,7 @@ export class SaigonRadarScene {
     this.destroyed = true;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     document.removeEventListener('visibilitychange', this.onVisibilityResume);
+    this.detachHoverInput();
     this.detachInput();
     this.resizeObserver.disconnect();
     this.renderer.dispose();

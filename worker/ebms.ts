@@ -47,6 +47,7 @@ export interface LiveBusRecord {
   nextStopName: string;
   etaSec: number;
   dts: string;
+  sourceStopRemainMeters?: number;
 }
 
 const cumCache = new Map<string, number[]>();
@@ -115,6 +116,7 @@ export function parseShardPredictions(
           nextStopName: routePred.sN || '',
           etaSec,
           dts,
+          sourceStopRemainMeters: Math.round(remainingMeters),
         };
 
         const existing = byPlate.get(plate);

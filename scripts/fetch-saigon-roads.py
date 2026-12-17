@@ -1,13 +1,11 @@
 """Bake Overture Maps theme=transportation roads, ramps, bridges, one-way flags, and tunnels into public/data/saigon-city.json."""
 
+import argparse
 import json
 import math
+import urllib.parse
+import urllib.request
 from pathlib import Path
-
-from overturemaps import core
-from shapely import from_wkb
-from shapely.geometry import LineString
-from shapely.ops import substring
 
 ORIGIN_LAT = 10.7769
 ORIGIN_LNG = 106.7009
@@ -16,15 +14,21 @@ EARTH_RADIUS_M = 6378137.0
 DEG_TO_RAD = math.pi / 180.0
 COS_ORIGIN = math.cos(ORIGIN_LAT * DEG_TO_RAD)
 
-# Full arterial bbox + expanded inner/outer residential bbox
+# Full arterial + unified core residential bbox
 ARTERIAL_BBOX = (106.632, 10.725, 106.766, 10.830)
-CORE_RESIDENTIAL_BBOX = (106.644, 10.734, 106.754, 10.820)
+CORE_RESIDENTIAL_BBOX = ARTERIAL_BBOX
 
 ARTERIAL_CLASSES = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary'}
-LOCAL_CLASSES = {'residential', 'unclassified', 'living_street'}
+LOCAL_CLASSES = {'residential', 'unclassified', 'living_street', 'pedestrian'}
 SERVICE_CLASSES = {'service'}
 ALLOWED_CLASSES = ARTERIAL_CLASSES | LOCAL_CLASSES | SERVICE_CLASSES
+OSM_SUPPLEMENT_CLASSES = {'busway'}
 SKIP_FLAGS = {'is_under_construction', 'is_abandoned'}
+OVERPASS_ENDPOINTS = (
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+)
 
 
 def lng_lat_to_world(longitude: float, latitude: float) -> tuple[float, float]:
@@ -121,11 +125,158 @@ def resolve_oneway(access_rules: list[dict] | None) -> int:
     return 0
 
 
+def fetch_osm_supplement_roads(
+    water_records: list[tuple[list[float], tuple[float, float, float, float]]],
+) -> tuple[list[dict], dict[str, int]]:
+    south, west, north, east = ARTERIAL_BBOX[1], ARTERIAL_BBOX[0], ARTERIAL_BBOX[3], ARTERIAL_BBOX[2]
+    query = (
+        '[out:json][timeout:25];('
+        f'way["highway"="busway"]({south},{west},{north},{east});'
+        ');out body;>;out skel qt;'
+    )
+    encoded_body = urllib.parse.urlencode({'data': query}).encode('utf-8')
+    elements: list[dict] = []
+    last_error: Exception | None = None
+
+    for endpoint in OVERPASS_ENDPOINTS:
+        try:
+            request = urllib.request.Request(
+                endpoint,
+                data=encoded_body,
+                headers={'User-Agent': 'saigon-radar-builder/1.0'},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw_text = response.read().decode('utf-8-sig')
+            payload = json.loads(raw_text)
+            candidate_elements = payload.get('elements')
+            if isinstance(candidate_elements, list):
+                elements = candidate_elements
+                print(f'Fetched {len(elements)} OSM elements from {endpoint}')
+                break
+        except Exception as error:
+            last_error = error
+            print(f'Overpass mirror failed ({endpoint}): {error}')
+
+    if not elements and last_error is not None:
+        raise RuntimeError(f'All Overpass mirrors failed: {last_error}')
+
+    node_lookup: dict[int, tuple[float, float]] = {}
+    for element in elements:
+        if element.get('type') == 'node' and 'lon' in element and 'lat' in element:
+            node_lookup[int(element['id'])] = (float(element['lon']), float(element['lat']))
+
+    supplement_roads: list[dict] = []
+    counts = {'busway': 0, 'pedestrian': 0, 'bridge': 0, 'oneway': 0}
+
+    for element in elements:
+        if element.get('type') != 'way':
+            continue
+        tags = element.get('tags') or {}
+        highway_type = (tags.get('highway') or '').strip()
+        if highway_type not in OSM_SUPPLEMENT_CLASSES:
+            continue
+        if (tags.get('area') or '').strip().lower() == 'yes':
+            continue
+        if (tags.get('tunnel') or '').strip().lower() == 'yes':
+            continue
+
+        node_ids = element.get('nodes') or []
+        coords = [node_lookup[node_id] for node_id in node_ids if node_id in node_lookup]
+        if len(coords) < 2:
+            continue
+
+        world_points = [lng_lat_to_world(longitude, latitude) for longitude, latitude in coords]
+        if any(abs(point_x) > 940 or abs(point_z) > 940 for point_x, point_z in world_points):
+            continue
+
+        oneway_tag = (tags.get('oneway') or '').strip().lower()
+        oneway_flag = 0
+        if oneway_tag == '-1':
+            world_points.reverse()
+            oneway_flag = 1
+        elif oneway_tag in {'yes', 'true', '1'}:
+            oneway_flag = 1
+
+        simplified = simplify_world(world_points, 0.12)
+        if len(simplified) < 2:
+            continue
+
+        total_length = sum(
+            math.hypot(
+                simplified[point_index + 1][0] - simplified[point_index][0],
+                simplified[point_index + 1][1] - simplified[point_index][1],
+            )
+            for point_index in range(len(simplified) - 1)
+        )
+        if total_length < 0.18:
+            continue
+
+        flat_xz: list[float] = []
+        for point_x, point_z in simplified:
+            flat_xz.append(round2(point_x))
+            flat_xz.append(round2(point_z))
+
+        is_bridge = (tags.get('bridge') or '').strip().lower() == 'yes'
+        if not is_bridge:
+            for offset in range(0, len(flat_xz) - 2, 2):
+                ax, az, bx, bz = flat_xz[offset], flat_xz[offset + 1], flat_xz[offset + 2], flat_xz[offset + 3]
+                if (
+                    in_any_water((ax + bx) * 0.5, (az + bz) * 0.5, water_records)
+                    or in_any_water(ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75, water_records)
+                    or in_any_water(ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25, water_records)
+                ):
+                    is_bridge = True
+                    break
+
+        road_entry: dict = {
+            'kind': highway_type,
+            'name': (tags.get('name') or '').strip(),
+            'xz': flat_xz,
+        }
+        if is_bridge:
+            road_entry['bridge'] = 1
+            counts['bridge'] += 1
+        if oneway_flag != 0:
+            road_entry['oneway'] = 1
+            counts['oneway'] += 1
+
+        counts[highway_type] += 1
+        supplement_roads.append(road_entry)
+
+    return supplement_roads, counts
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description='Bake Overture + OSM supplement roads into saigon-city.json')
+    parser.add_argument(
+        '--osm-supplement-only',
+        action='store_true',
+        help='Only refresh OSM busway + linear pedestrian ways inside existing saigon-city.json',
+    )
+    parsed_args = parser.parse_args()
+
     city_path = Path('public/data/saigon-city.json')
     city = json.loads(city_path.read_text(encoding='utf-8'))
 
     water_records = [(poly, compute_box(poly)) for poly in city.get('waterPolys', [])]
+
+    if parsed_args.osm_supplement_only:
+        existing_roads = [
+            road for road in city.get('roads', []) if road.get('kind') not in OSM_SUPPLEMENT_CLASSES
+        ]
+        supplement_roads, supplement_counts = fetch_osm_supplement_roads(water_records)
+        city['roads'] = existing_roads + supplement_roads
+        city_path.write_text(json.dumps(city, separators=(',', ':'), ensure_ascii=False), encoding='utf-8')
+        size_mb = city_path.stat().st_size / (1024 * 1024)
+        print(
+            f'Updated {city_path} ({size_mb:.2f} MB) | base_roads={len(existing_roads)} | osm_supplement={supplement_counts}'
+        )
+        return
+
+    from overturemaps import core
+    from shapely import from_wkb
+    from shapely.geometry import LineString
+    from shapely.ops import substring
 
     print(f'Querying Overture Maps transportation segments in {ARTERIAL_BBOX}...')
     table = core.record_batch_reader('segment', ARTERIAL_BBOX).read_all()
@@ -233,14 +384,14 @@ def main() -> None:
             if len(simplified) < 2:
                 continue
 
-            # Drop degenerate tiny fragments (< 1.8m) and unnamed tiny service driveways (< 35m)
+            # Drop degenerate tiny fragments (< 1.8m) and unnamed tiny service driveways (< 8m)
             total_length = sum(
                 math.hypot(simplified[i + 1][0] - simplified[i][0], simplified[i + 1][1] - simplified[i][1])
                 for i in range(len(simplified) - 1)
             )
             if total_length < 0.18:
                 continue
-            if road_class in SERVICE_CLASSES and not road_name and total_length < 3.5:
+            if road_class in SERVICE_CLASSES and not road_name and total_length < 0.8:
                 continue
 
             flat_xz: list[float] = []
@@ -282,11 +433,12 @@ def main() -> None:
                 stats['link'] += 1
             roads_out.append(road_entry)
 
-    city['roads'] = roads_out
+    supplement_roads, supplement_counts = fetch_osm_supplement_roads(water_records)
+    city['roads'] = roads_out + supplement_roads
     city['tunnels'] = tunnels_out
     city_path.write_text(json.dumps(city, separators=(',', ':'), ensure_ascii=False), encoding='utf-8')
     size_mb = city_path.stat().st_size / (1024 * 1024)
-    print(f'Wrote {city_path} ({size_mb:.2f} MB) | stats={stats}')
+    print(f'Wrote {city_path} ({size_mb:.2f} MB) | stats={stats} | osm_supplement={supplement_counts}')
 
 
 if __name__ == '__main__':
