@@ -13,7 +13,13 @@ import { computeMetroTrainsAtTime } from '../src/shared/metro.js';
 import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
 import { queryRadarSearch } from '../src/ui/search.js';
 import { SaigonCameraRig } from '../src/scene/camera-rig.js';
-import { buildRibbonsGeometry, buildRoadNetworkGeometry } from '../src/scene/geometry-builders.js';
+import {
+  buildRibbonsGeometry,
+  buildRoadNetworkGeometry,
+  buildTunnelPortalsGeometry,
+  createRadarRingGeometry,
+} from '../src/scene/geometry-builders.js';
+import { classifyTrafficSpeed, computeLiveTrafficFlow } from '../src/scene/traffic-flow.js';
 import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
 
 describe('geo projection & polyline sampling', () => {
@@ -239,6 +245,7 @@ describe('Atmosphere and share URL state', () => {
         lng: ORIGIN_LNG,
         headingRad: 0,
         speedKmh: 20,
+        distAlongRoute: 200,
         nextStopName: 'Bến Thành',
         etaSec: 30,
         dts: '',
@@ -302,11 +309,11 @@ describe('Atmosphere and share URL state', () => {
     );
     const sampled = interpolator.sampleAll(t0);
     expect(sampled).toHaveLength(2);
-    // Separated by ~1.6 world units (16m) along +X road axis while staying on the 1.6m right lane (z ~ 0.16)
+    // Separated by ~1.6 world units (16m) along +X road centerline (lane offset is applied road-aware in SaigonRadarScene)
     const gapX = Math.abs(sampled[0].x - sampled[1].x);
     expect(gapX).toBeCloseTo(1.6, 1);
-    expect(sampled[0].z).toBeCloseTo(0.16, 2);
-    expect(sampled[1].z).toBeCloseTo(0.16, 2);
+    expect(sampled[0].z).toBeCloseTo(0, 2);
+    expect(sampled[1].z).toBeCloseTo(0, 2);
   });
 
   it('supports zoomBy, toggleTiltMode, and resetNorth on SaigonCameraRig', () => {
@@ -341,7 +348,7 @@ describe('Atmosphere and share URL state', () => {
       0.075,
     );
 
-    for (const part of [network.curbs, network.asphalt, network.junctions]) {
+    for (const part of [network.curbs, network.asphalt, network.junctions, network.markings]) {
       expect(part.positions.length).toBeGreaterThan(0);
       expect(part.indices.length).toBeGreaterThan(0);
       const vertexCount = part.positions.length / 3;
@@ -355,10 +362,95 @@ describe('Atmosphere and share URL state', () => {
     // Both the interior 4-way X-crossing at (0,0) and the snapped T-junction at (10,0) must emit filleted junction pads
     expect(network.junctions.indices.length).toBeGreaterThanOrEqual(60);
 
+    const tunnels = buildTunnelPortalsGeometry([{ xz: [12, 102, 145, 72], width: 1.6, name: 'Hầm Sông Sài Gòn' }], 0.075, 0.025);
+    expect(tunnels.portals.positions.length).toBeGreaterThan(0);
+    expect(tunnels.paths.positions.length).toBeGreaterThan(0);
+
     const ribbon = buildRibbonsGeometry([{ xz: [0, 0, 10, 0, 2, 4], width: 0.82 }], 0.16);
     expect(ribbon.positions.length).toBeGreaterThan(0);
     for (let i = 0; i < ribbon.positions.length; i++) {
       expect(Number.isFinite(ribbon.positions[i])).toBe(true);
     }
+  });
+
+  it('derives live arterial traffic ribbons and congestion hotspots from EBMS bus speeds', () => {
+    expect(classifyTrafficSpeed(7)).toBe('congested');
+    expect(classifyTrafficSpeed(17)).toBe('busy');
+    expect(classifyTrafficSpeed(28)).toBe('smooth');
+
+    const flatXZ = [0, 0, 40, 0, 80, 0];
+    const cumDist = buildCumulativeDistances(flatXZ);
+    const lookup = { routeNo: '01', flatXZ, cumDist, totalMeters: 800 };
+
+    const flow = computeLiveTrafficFlow(
+      [
+        {
+          plate: '50E00001',
+          routeId: 1,
+          routeNo: '01',
+          varId: 1,
+          x: 15,
+          z: 0,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 7,
+          distAlongRoute: 150,
+          nextStopName: 'Ngã tư Hàng Xanh',
+          etaSec: 90,
+          dts: '2026-12-17T16:40:00+07:00',
+          ageSec: 4,
+        },
+        {
+          plate: '50E00002',
+          routeId: 1,
+          routeNo: '01',
+          varId: 1,
+          x: 17,
+          z: 1,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 9,
+          distAlongRoute: 170,
+          nextStopName: 'Ngã tư Hàng Xanh',
+          etaSec: 70,
+          dts: '2026-12-17T16:40:00+07:00',
+          ageSec: 3,
+        },
+        {
+          plate: '50E00003',
+          routeId: 1,
+          routeNo: '01',
+          varId: 1,
+          x: 62,
+          z: 0,
+          lat: ORIGIN_LAT,
+          lng: ORIGIN_LNG,
+          headingRad: 0,
+          speedKmh: 30,
+          distAlongRoute: 620,
+          nextStopName: 'Cầu Sài Gòn',
+          etaSec: 30,
+          dts: '2026-12-17T16:40:00+07:00',
+          ageSec: 2,
+        },
+      ],
+      () => lookup,
+    );
+
+    expect(flow.ribbons.length).toBeGreaterThanOrEqual(4);
+    expect(flow.ribbons.some(item => item.severity === 'congested')).toBe(true);
+    expect(flow.ribbons.some(item => item.severity === 'smooth')).toBe(true);
+    expect(flow.hotspots).toHaveLength(1);
+    expect(flow.hotspots[0].label).toBe('Ngã tư Hàng Xanh');
+    expect(flow.hotspots[0].avgSpeedKmh).toBe(8);
+    expect(flow.hotspots[0].busCount).toBe(2);
+    expect(flow.summary.congestedBusCount).toBe(2);
+    expect(flow.summary.smoothBusCount).toBe(1);
+
+    const ring = createRadarRingGeometry(0.68, 1.0, 24);
+    expect(ring.positions.length).toBe((24 + 1) * 2 * 3);
+    expect(ring.indices.length).toBe(24 * 6);
   });
 });

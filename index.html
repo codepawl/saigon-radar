@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Saigon Radar | Crucible 3D Live Traffic &amp; Transit</title>
+    <title>Saigon Radar | Crucible 3D Live Traffic</title>
     <meta
       name="description"
-      content="Radar 3D giao thông TP.HCM theo thời gian thực dựng bằng Crucible: xe buýt live từ Sở GTVT, Metro số 1 theo lịch, và lưu lượng đường bộ."
+      content="Radar 3D giao thông TP.HCM theo thời gian thực dựng bằng Crucible: lưu lượng đường bộ, xe buýt live từ Sở GTVT và Metro số 1."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -15,23 +15,24 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     />
   </head>
   <body>
     <div id="app" class="radar-shell">
       <canvas id="radar-canvas" class="radar-canvas" aria-label="Bản đồ 3D giao thông TP.HCM"></canvas>
+      <div id="radar-indicators" class="radar-indicators" aria-label="Điểm đánh dấu giao thông trực tiếp"></div>
 
       <header class="hud-top">
         <div class="hud-brand-panel">
           <a class="brand-lockup" href="https://crucible.codepawl.com" target="_blank" rel="noopener">
-            <svg viewBox="0 0 64 64" width="20" height="20" fill="currentColor" aria-hidden="true" class="brand-mark">
+            <svg viewBox="0 0 64 64" width="18" height="18" fill="currentColor" aria-hidden="true" class="brand-mark">
               <path fill-rule="evenodd" d="M 9 29 H 55 L 46.5 55 H 17.5 Z M 19.6 36.5 L 23.8 47.8 H 40.2 L 44.4 36.5 Z" />
               <path d="M 32 7 L 39.5 11.3 V 19.7 L 32 24 L 24.5 19.7 V 11.3 Z" />
             </svg>
             <span class="brand-wordmark">saigon radar</span>
           </a>
-          <div class="telemetry-row" id="telemetry-line">Đang tải dữ liệu thành phố...</div>
+          <div class="telemetry-row" id="telemetry-line">Đang đồng bộ giao thông...</div>
         </div>
 
         <div class="hud-controls-panel">
@@ -60,41 +61,29 @@
               aria-expanded="false"
               aria-controls="controls-drawer"
             >
-              Bộ lọc
+              Lớp
             </button>
           </div>
 
           <div id="controls-drawer" class="controls-drawer">
-            <div class="layer-bar" role="group" aria-label="Các lớp dữ liệu">
-              <button type="button" class="toggle-btn is-active" data-layer="buses" aria-pressed="true">Xe buýt</button>
-              <button type="button" class="toggle-btn is-active" data-layer="metro" aria-pressed="true">Metro 1</button>
+            <div class="layer-bar" role="group" aria-label="Các lớp giao thông">
               <button type="button" class="toggle-btn is-active" data-layer="traffic" aria-pressed="true">Kẹt xe</button>
-            </div>
-
-            <div class="time-bar">
-              <button type="button" class="time-mode-btn is-active" id="time-live-btn" title="Đồng bộ theo giờ Việt Nam">
-                <span id="time-readout">Live</span>
+              <button type="button" class="toggle-btn is-active" data-layer="buses" aria-pressed="true">Xe buýt</button>
+              <button type="button" class="toggle-btn is-active" data-layer="metro" aria-pressed="true">Metro</button>
+              <button
+                type="button"
+                id="theme-cycle-btn"
+                class="theme-cycle-btn"
+                aria-label="Đổi ánh sáng bản đồ theo giờ"
+                title="Chuyển nhanh ánh sáng Tự động, Ngày, Chiều, Đêm"
+              >
+                Live
               </button>
-              <input
-                id="time-slider"
-                class="time-slider"
-                type="range"
-                min="0"
-                max="23.9"
-                step="0.1"
-                value="13.5"
-                aria-label="Chọn giờ trong ngày"
-              />
-              <div class="time-quick-group">
-                <button type="button" class="time-quick-btn" data-hour="13.5">Ngày</button>
-                <button type="button" class="time-quick-btn" data-hour="17.6">Chiều</button>
-                <button type="button" class="time-quick-btn" data-hour="21.0">Đêm</button>
-              </div>
             </div>
 
             <div class="drawer-credit-mobile">
-              <span id="mobile-telemetry-copy">Đang tải dữ liệu...</span>
-              <a class="drawer-credit-link" href="https://codepawl.com" target="_blank" rel="noopener">Crucible / CodePawl</a>
+              <span id="mobile-telemetry-copy">Đang đồng bộ...</span>
+              <a class="drawer-credit-link" href="https://codepawl.com" target="_blank" rel="noopener">Crucible</a>
             </div>
           </div>
         </div>
@@ -148,19 +137,33 @@
       </aside>
 
       <footer class="hud-bottom">
-        <div class="credit-panel">
+        <div class="traffic-legend-panel" aria-label="Chú thích tốc độ giao thông">
+          <div class="legend-scale">
+            <span class="legend-item is-ok">
+              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
+              <span>Thoáng</span>
+            </span>
+            <span class="legend-item is-warn">
+              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
+              <span>Đông</span>
+            </span>
+            <span class="legend-item is-bad">
+              <svg viewBox="0 0 12 4" width="12" height="4" aria-hidden="true"><rect width="12" height="4" rx="2" fill="currentColor" /></svg>
+              <span>Ùn ứ</span>
+            </span>
+          </div>
           <a class="credit-link" href="https://codepawl.com" target="_blank" rel="noopener">
-            <svg viewBox="0 0 64 64" width="16" height="16" fill="currentColor" aria-hidden="true" class="brand-mark">
+            <svg viewBox="0 0 64 64" width="14" height="14" fill="currentColor" aria-hidden="true" class="brand-mark">
               <path d="M 22.63 8.82 A 25.00 25.00 0 0 1 51.70 16.61 L 46.57 24.25 L 35.45 23.47 L 29.15 20.55 Z" />
               <path d="M 56.76 35.48 A 25.00 25.00 0 0 1 35.48 56.76 L 31.42 48.49 L 37.66 39.25 L 43.34 35.25 Z" />
               <path d="M 16.61 51.70 A 25.00 25.00 0 0 1 8.82 22.63 L 18.01 23.26 L 22.89 33.28 L 23.51 40.20 Z" />
             </svg>
-            <span>Dựng bằng Crucible từ CodePawl</span>
+            <span>Crucible</span>
           </a>
-          <span class="credit-data" id="data-source-note">Kéo để di chuyển / Chuột phải hoặc 2 ngón xoay 3D / Nguồn: ebms.vn, Overture Maps, Google Open Buildings, OSM</span>
         </div>
 
-        <nav class="preset-bar" aria-label="Góc camera nhanh">
+        <nav class="preset-bar" aria-label="Góc nhìn giao thông nhanh">
+          <button type="button" id="hotspot-jump-btn" class="preset-btn preset-hotspot-btn" hidden>Điểm ùn</button>
           <button type="button" class="preset-btn is-active" data-preset="overview">Toàn cảnh</button>
           <button type="button" class="preset-btn" data-preset="q1">Quận 1</button>
           <button type="button" class="preset-btn" data-preset="bason">Cầu Ba Son</button>

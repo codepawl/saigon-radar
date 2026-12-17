@@ -11,6 +11,7 @@ const Q1_CENTER = latLngToWorld(10.7745, 106.7010);
 const BASON_CENTER = latLngToWorld(10.7796, 106.7100);
 const L81_CENTER = latLngToWorld(10.7949, 106.7219);
 const CHOLON_CENTER = latLngToWorld(10.7525, 106.6635);
+const THUTHIEM_PORTAL = latLngToWorld(10.7684, 106.7034);
 
 export const CAMERA_PRESETS: readonly CameraPreset[] = [
   {
@@ -30,6 +31,12 @@ export const CAMERA_PRESETS: readonly CameraPreset[] = [
     label: 'Cầu Ba Son',
     eye: [BASON_CENTER.x - 46, 28, BASON_CENTER.z + 52],
     target: [BASON_CENTER.x, 3, BASON_CENTER.z],
+  },
+  {
+    id: 'thuthiem',
+    label: 'Hầm Thủ Thiêm',
+    eye: [THUTHIEM_PORTAL.x - 26, 28, THUTHIEM_PORTAL.z + 36],
+    target: [THUTHIEM_PORTAL.x + 12, 1, THUTHIEM_PORTAL.z - 6],
   },
   {
     id: 'landmark81',
@@ -108,7 +115,12 @@ export class SaigonCameraRig {
     const preset = CAMERA_PRESETS.find(item => item.id === presetId);
     if (!preset) return false;
     this.followTarget = null;
-    this.desired = orbitFromEyeTarget(preset.eye, preset.target);
+    const nextState = orbitFromEyeTarget(preset.eye, preset.target);
+    let yawDelta = nextState.yaw - this.current.yaw;
+    while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+    while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+    nextState.yaw = this.current.yaw + yawDelta;
+    this.desired = nextState;
     return true;
   }
 
@@ -390,7 +402,9 @@ export class SaigonCameraRig {
       this.desired.target[2] = this.followTarget[2];
     }
 
-    const alpha = 1 - Math.exp(-10 * Math.min(0.1, dtSeconds));
+    const isInteracting = this.pointers.size > 0 || this.activeKeys.size > 0;
+    const dampingRate = isInteracting ? 14 : 7.8;
+    const alpha = 1 - Math.exp(-dampingRate * Math.min(0.1, dtSeconds));
     this.current.yaw += (this.desired.yaw - this.current.yaw) * alpha;
     this.current.pitch += (this.desired.pitch - this.current.pitch) * alpha;
     this.current.distance += (this.desired.distance - this.current.distance) * alpha;

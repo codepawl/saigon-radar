@@ -813,12 +813,25 @@ export interface RoadPolylineInput {
   xz: number[];
   width: number;
   tier: number;
+  oneway?: boolean;
 }
 
 export interface RoadNetworkGeometries {
   curbs: CrucibleGeometry;
   asphalt: CrucibleGeometry;
   junctions: CrucibleGeometry;
+  markings: CrucibleGeometry;
+}
+
+export interface TunnelPolylineInput {
+  xz: number[];
+  width: number;
+  name?: string;
+}
+
+export interface TunnelGeometries {
+  portals: CrucibleGeometry;
+  paths: CrucibleGeometry;
 }
 
 interface RoadGraphEdge {
@@ -845,12 +858,12 @@ export function buildRoadNetworkGeometry(
   baseElevationY: number,
 ): RoadNetworkGeometries {
   const CURB_OVERHANG = 0.22;
-  const CURB_Y = baseElevationY - 0.005;
-  const JUNCTION_Y = baseElevationY + 0.0040;
-  const TRANSITION_Y = baseElevationY + 0.0036;
+  const CURB_Y = baseElevationY - 0.008;
+  const JUNCTION_Y = baseElevationY + 0.0046;
+  const MARKING_Y = baseElevationY + 0.0064;
 
   // Step 1: Parse polylines into mutable point arrays
-  const workingRoads: Array<{ points: Array<{ x: number; z: number }>; width: number; tier: number }> = [];
+  const workingRoads: Array<{ points: Array<{ x: number; z: number }>; width: number; tier: number; oneway: boolean }> = [];
   for (const road of roads) {
     const points: Array<{ x: number; z: number }> = [];
     for (let i = 0; i + 1 < road.xz.length; i += 2) {
@@ -862,7 +875,7 @@ export function buildRoadNetworkGeometry(
       }
     }
     if (points.length >= 2) {
-      workingRoads.push({ points, width: road.width, tier: road.tier });
+      workingRoads.push({ points, width: road.width, tier: road.tier, oneway: Boolean(road.oneway) });
     }
   }
 
@@ -1103,9 +1116,59 @@ export function buildRoadNetworkGeometry(
   const curbBuilder = createMeshBufferBuilder();
   const asphaltBuilder = createMeshBufferBuilder();
   const junctionBuilder = createMeshBufferBuilder();
+  const markingBuilder = createMeshBufferBuilder();
 
-  // Step 4: Emit continuous curb casing layer underneath all roads + trimmed tiered asphalt lane strips
-  for (const road of workingRoads) {
+  // Helper: emits crisp geometric dashed lane centerlines stopped cleanly back from intersections
+  const appendDashedCenterline = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    insetStart: number,
+    insetEnd: number,
+    lineY: number,
+  ) => {
+    const deltaX = bx - ax;
+    const deltaZ = bz - az;
+    const totalLength = Math.hypot(deltaX, deltaZ);
+    const usableLength = totalLength - insetStart - insetEnd;
+    if (usableLength < 1.2) return;
+
+    const unitX = deltaX / totalLength;
+    const unitZ = deltaZ / totalLength;
+    const halfStripeWidth = 0.032;
+    const rightX = -unitZ * halfStripeWidth;
+    const rightZ = unitX * halfStripeWidth;
+
+    const dashLength = 1.15;
+    const gapLength = 1.45;
+    const stride = dashLength + gapLength;
+    let cursor = insetStart + 0.25;
+    const maxCursor = totalLength - insetEnd - 0.25;
+
+    while (cursor < maxCursor) {
+      const dashEnd = Math.min(cursor + dashLength, maxCursor);
+      if (dashEnd - cursor >= 0.45) {
+        const startX = ax + unitX * cursor;
+        const startZ = az + unitZ * cursor;
+        const endX = ax + unitX * dashEnd;
+        const endZ = az + unitZ * dashEnd;
+        pushUpwardQuad(
+          markingBuilder,
+          startX - rightX, startZ - rightZ, 0, 0,
+          startX + rightX, startZ + rightZ, 1, 0,
+          endX + rightX, endZ + rightZ, 1, 1,
+          endX - rightX, endZ - rightZ, 0, 1,
+          lineY,
+        );
+      }
+      cursor += stride;
+    }
+  };
+
+  // Step 4: Emit continuous curb casing + full-length non-trimmed stripe-free asphalt (zero cracks, zero z-fighting)
+  for (let roadIndex = 0; roadIndex < workingRoads.length; roadIndex++) {
+    const road = workingRoads[roadIndex];
     const flatXZ: number[] = [];
     for (const point of road.points) {
       flatXZ.push(point.x, point.z);
@@ -1113,61 +1176,24 @@ export function buildRoadNetworkGeometry(
     // Exterior curb/sidewalk casing beneath the road
     appendSmoothPolylineStrip(curbBuilder, flatXZ, road.width + CURB_OVERHANG, CURB_Y, 0, 0.45, true, 0.30, 0.30);
 
-    // Tiered micro-elevation for asphalt lanes prevents z-fighting across road classes
-    const tierOffset = road.tier === 0 ? -0.0012 : (road.tier - 1) * 0.0008;
-    const laneY = baseElevationY + tierOffset;
+    // Deterministic per-tier + per-road sub-millimeter Y stratification eliminates 100% of coplanar z-fighting
+    const tierOffset = road.tier * 0.00055;
+    const microOffset = (roadIndex % 32) * 0.000032;
+    const laneY = baseElevationY + tierOffset + microOffset;
 
-    // Split road polyline at degree >= 3 junction nodes and trim ends cleanly before intersection pads
-    let runStart = 0;
-    for (let i = 0; i < road.points.length; i++) {
-      const isLast = i === road.points.length - 1;
-      const nodeKey = quantizeRoadNodeKey(road.points[i].x, road.points[i].z);
-      const node = nodePositions.get(nodeKey);
-      const isMajorJunction = Boolean(node && node.edges.length >= 3);
+    // Emit full vertex-to-vertex asphalt strip with exact half-width round caps (NEVER trimmed short -> zero gaps)
+    appendSmoothPolylineStrip(asphaltBuilder, flatXZ, road.width, laneY, 0, 0.45, true, 0.30, 0.30);
 
-      if ((isMajorJunction && i > runStart) || isLast) {
-        const subPoints = road.points.slice(runStart, i + 1).map(item => ({ x: item.x, z: item.z }));
-        if (subPoints.length >= 2) {
-          // Trim start if starting at a degree >= 3 junction
-          const firstKey = quantizeRoadNodeKey(subPoints[0].x, subPoints[0].z);
-          const firstNode = nodePositions.get(firstKey);
-          if (firstNode && firstNode.edges.length >= 3) {
-            const dx = subPoints[1].x - subPoints[0].x;
-            const dz = subPoints[1].z - subPoints[0].z;
-            const segLen = Math.hypot(dx, dz);
-            const trim = Math.min(segLen * 0.38, firstNode.maxHalfWidth * 1.05);
-            if (segLen > 1e-3 && trim > 0.05) {
-              subPoints[0] = {
-                x: subPoints[0].x + (dx / segLen) * trim,
-                z: subPoints[0].z + (dz / segLen) * trim,
-              };
-            }
-          }
-
-          // Trim end if ending at a degree >= 3 junction
-          const lastIdx = subPoints.length - 1;
-          const lastKey = quantizeRoadNodeKey(subPoints[lastIdx].x, subPoints[lastIdx].z);
-          const lastNode = nodePositions.get(lastKey);
-          if (lastNode && lastNode.edges.length >= 3) {
-            const dx = subPoints[lastIdx - 1].x - subPoints[lastIdx].x;
-            const dz = subPoints[lastIdx - 1].z - subPoints[lastIdx].z;
-            const segLen = Math.hypot(dx, dz);
-            const trim = Math.min(segLen * 0.38, lastNode.maxHalfWidth * 1.05);
-            if (segLen > 1e-3 && trim > 0.05) {
-              subPoints[lastIdx] = {
-                x: subPoints[lastIdx].x + (dx / segLen) * trim,
-                z: subPoints[lastIdx].z + (dz / segLen) * trim,
-              };
-            }
-          }
-
-          const trimmedFlatXZ: number[] = [];
-          for (const item of subPoints) {
-            trimmedFlatXZ.push(item.x, item.z);
-          }
-          appendSmoothPolylineStrip(asphaltBuilder, trimmedFlatXZ, road.width, laneY, 0, 0.45, false, 0, 1);
-        }
-        runStart = i;
+    // Emit crisp geometric dashed lane centerlines ONLY on wide arterial roads, stopped back before junctions
+    if (road.width >= 0.96) {
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const startPt = road.points[i];
+        const endPt = road.points[i + 1];
+        const startNode = nodePositions.get(quantizeRoadNodeKey(startPt.x, startPt.z));
+        const endNode = nodePositions.get(quantizeRoadNodeKey(endPt.x, endPt.z));
+        const insetStart = startNode && startNode.edges.length >= 3 ? startNode.maxHalfWidth * 1.55 : 0.25;
+        const insetEnd = endNode && endNode.edges.length >= 3 ? endNode.maxHalfWidth * 1.55 : 0.25;
+        appendDashedCenterline(startPt.x, startPt.z, endPt.x, endPt.z, insetStart, insetEnd, MARKING_Y);
       }
     }
   }
@@ -1314,20 +1340,10 @@ export function buildRoadNetworkGeometry(
       }
     }
 
+    // Emit smooth filleted junction pads ONLY for true >= 3-way intersections (no oversized circles on straight roads!)
     if (mergedBranches.length >= 3) {
-      emitJunctionPad(junctionBuilder, node.x, node.z, mergedBranches, 0.02, JUNCTION_Y);
-      emitJunctionPad(curbBuilder, node.x, node.z, mergedBranches, CURB_OVERHANG * 0.5 + 0.02, CURB_Y);
-    } else if (mergedBranches.length === 2) {
-      const branchA = mergedBranches[0];
-      const branchB = mergedBranches[1];
-      const joinsDifferentRoads = branchA.roadIndex !== branchB.roadIndex;
-      const widthDiff = Math.abs(branchA.halfWidth - branchB.halfWidth) > 0.04;
-      const turnDot = -(branchA.dx * branchB.dx + branchA.dz * branchB.dz);
-      if (joinsDifferentRoads || widthDiff || turnDot < 0.88) {
-        const radius = Math.max(branchA.halfWidth, branchB.halfWidth);
-        pushRoundCap(junctionBuilder, node.x, node.z, radius, 0, Math.PI * 2, 10, TRANSITION_Y, 0.30);
-        pushRoundCap(curbBuilder, node.x, node.z, radius + CURB_OVERHANG * 0.5, 0, Math.PI * 2, 10, CURB_Y, 0.30);
-      }
+      emitJunctionPad(junctionBuilder, node.x, node.z, mergedBranches, 0.01, JUNCTION_Y);
+      emitJunctionPad(curbBuilder, node.x, node.z, mergedBranches, CURB_OVERHANG * 0.5 + 0.01, CURB_Y);
     }
   }
 
@@ -1335,6 +1351,212 @@ export function buildRoadNetworkGeometry(
     curbs: finishMeshBufferBuilder(curbBuilder),
     asphalt: finishMeshBufferBuilder(asphaltBuilder),
     junctions: finishMeshBufferBuilder(junctionBuilder),
+    markings: finishMeshBufferBuilder(markingBuilder),
+  };
+}
+
+/**
+ * Builds 3D architectural tunnel portals (concrete brow, flanking retaining wing walls, recessed dark opening)
+ * at both entrances of every Saigon tunnel, plus a crisp dashed subterranean alignment trace under rivers/roads.
+ */
+export function buildTunnelPortalsGeometry(
+  tunnels: TunnelPolylineInput[],
+  baseElevationY: number,
+  waterElevationY: number,
+): TunnelGeometries {
+  const portalPositions: number[] = [];
+  const portalNormals: number[] = [];
+  const portalColors: number[] = [];
+  const portalIndices: number[] = [];
+  const pathBuilder = createMeshBufferBuilder();
+
+  const CONCRETE_LIGHT: RgbColor = [0.80, 0.81, 0.83];
+  const CONCRETE_WALL: RgbColor = [0.68, 0.70, 0.73];
+  const DARK_INTERIOR: RgbColor = [0.06, 0.07, 0.09];
+  const RAMP_ASPHALT: RgbColor = [0.20, 0.21, 0.24];
+
+  const appendOrientedBox = (
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirZ: number,
+    localX: number,
+    localY: number,
+    localZ: number,
+    sizeX: number,
+    sizeY: number,
+    sizeZ: number,
+    color: RgbColor,
+  ) => {
+    const rightX = -dirZ;
+    const rightZ = dirX;
+    const halfX = sizeX * 0.5;
+    const halfY = sizeY * 0.5;
+    const halfZ = sizeZ * 0.5;
+
+    const toWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+      const fx = localX + lx;
+      const fz = localZ + lz;
+      return [
+        originX + dirX * fx + rightX * fz,
+        originY + localY + ly,
+        originZ + dirZ * fx + rightZ * fz,
+      ];
+    };
+
+    const corners: Array<[number, number, number]> = [
+      toWorld(-halfX, -halfY, -halfZ),
+      toWorld(halfX, -halfY, -halfZ),
+      toWorld(halfX, halfY, -halfZ),
+      toWorld(-halfX, halfY, -halfZ),
+      toWorld(-halfX, -halfY, halfZ),
+      toWorld(halfX, -halfY, halfZ),
+      toWorld(halfX, halfY, halfZ),
+      toWorld(-halfX, halfY, halfZ),
+    ];
+
+    const faces: Array<[number, number, number, number, [number, number, number]]> = [
+      [3, 2, 6, 7, [0, 1, 0]],
+      [0, 1, 2, 3, [-rightX, 0, -rightZ]],
+      [5, 4, 7, 6, [rightX, 0, rightZ]],
+      [1, 5, 6, 2, [dirX, 0, dirZ]],
+      [4, 0, 3, 7, [-dirX, 0, -dirZ]],
+    ];
+
+    for (const [i0, i1, i2, i3, normal] of faces) {
+      const base = portalPositions.length / 3;
+      for (const vertexIndex of [i0, i1, i2, i3]) {
+        const pt = corners[vertexIndex];
+        portalPositions.push(pt[0], pt[1], pt[2]);
+        portalNormals.push(normal[0], normal[1], normal[2]);
+        portalColors.push(color[0], color[1], color[2]);
+      }
+      portalIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  };
+
+  const emitPortalAt = (portalX: number, portalZ: number, inwardDirX: number, inwardDirZ: number, width: number) => {
+    const portalWidth = Math.max(1.2, width + 0.34);
+    const halfSpan = portalWidth * 0.5;
+    const archHeight = Math.min(0.68, Math.max(0.42, width * 0.34));
+    const baseY = baseElevationY;
+
+    // Dark recessed tunnel mouth tucked behind the portal brow
+    appendOrientedBox(
+      portalX, baseY, portalZ, inwardDirX, inwardDirZ,
+      0.55, archHeight * 0.45, 0,
+      0.95, archHeight * 0.85, portalWidth - 0.24,
+      DARK_INTERIOR,
+    );
+    // Overhead concrete portal brow / canopy
+    appendOrientedBox(
+      portalX, baseY, portalZ, inwardDirX, inwardDirZ,
+      0.70, archHeight + 0.08, 0,
+      1.35, 0.18, portalWidth + 0.22,
+      CONCRETE_LIGHT,
+    );
+    // Left & right retaining wing walls descending smoothly along approach ramp
+    for (const side of [-1, 1]) {
+      const sideOffset = side * (halfSpan + 0.04);
+      appendOrientedBox(
+        portalX, baseY, portalZ, inwardDirX, inwardDirZ,
+        0.55, archHeight * 0.52, sideOffset,
+        1.55, archHeight * 1.04, 0.18,
+        CONCRETE_WALL,
+      );
+      appendOrientedBox(
+        portalX, baseY, portalZ, inwardDirX, inwardDirZ,
+        -0.75, archHeight * 0.26, sideOffset,
+        1.25, archHeight * 0.52, 0.16,
+        CONCRETE_WALL,
+      );
+    }
+    // Smooth dark approach ramp threshold connecting surface street to tunnel entrance
+    appendOrientedBox(
+      portalX, baseY, portalZ, inwardDirX, inwardDirZ,
+      -0.35, 0.015, 0,
+      1.55, 0.03, Math.max(0.9, width),
+      RAMP_ASPHALT,
+    );
+  };
+
+  const traceY = Math.max(baseElevationY + 0.008, waterElevationY + 0.022);
+  const placedPortals: Array<{ x: number; z: number }> = [];
+
+  for (const tunnel of tunnels) {
+    const xz = tunnel.xz;
+    if (xz.length < 4) continue;
+
+    // Emit subtle dashed subterranean path markers along the tunnel course
+    const halfTraceWidth = Math.min(0.45, Math.max(0.18, tunnel.width * 0.24));
+    for (let i = 0; i + 3 < xz.length; i += 2) {
+      const ax = xz[i];
+      const az = xz[i + 1];
+      const bx = xz[i + 2];
+      const bz = xz[i + 3];
+      const deltaX = bx - ax;
+      const deltaZ = bz - az;
+      const segmentLength = Math.hypot(deltaX, deltaZ);
+      if (segmentLength < 0.2) continue;
+      const unitX = deltaX / segmentLength;
+      const unitZ = deltaZ / segmentLength;
+      const rightX = -unitZ * halfTraceWidth;
+      const rightZ = unitX * halfTraceWidth;
+
+      let cursor = 0.6;
+      const dashLength = 1.6;
+      const stride = 3.2;
+      while (cursor < segmentLength - 0.4) {
+        const dashEnd = Math.min(cursor + dashLength, segmentLength - 0.2);
+        if (dashEnd - cursor >= 0.45) {
+          const sx = ax + unitX * cursor;
+          const sz = az + unitZ * cursor;
+          const ex = ax + unitX * dashEnd;
+          const ez = az + unitZ * dashEnd;
+          pushUpwardQuad(
+            pathBuilder,
+            sx - rightX, sz - rightZ, 0, 0,
+            sx + rightX, sz + rightZ, 1, 0,
+            ex + rightX, ez + rightZ, 1, 1,
+            ex - rightX, ez - rightZ, 0, 1,
+            traceY,
+          );
+        }
+        cursor += stride;
+      }
+    }
+
+    // Place 3D portals at both tunnel endpoints (deduplicated within 2.4 world units for twin-bore tunnels)
+    const startX = xz[0];
+    const startZ = xz[1];
+    const nextX = xz[2];
+    const nextZ = xz[3];
+    const startLen = Math.hypot(nextX - startX, nextZ - startZ);
+    if (startLen > 0.1 && !placedPortals.some(existing => Math.hypot(existing.x - startX, existing.z - startZ) < 2.2)) {
+      placedPortals.push({ x: startX, z: startZ });
+      emitPortalAt(startX, startZ, (nextX - startX) / startLen, (nextZ - startZ) / startLen, tunnel.width);
+    }
+
+    const endX = xz[xz.length - 2];
+    const endZ = xz[xz.length - 1];
+    const prevX = xz[xz.length - 4];
+    const prevZ = xz[xz.length - 3];
+    const endLen = Math.hypot(prevX - endX, prevZ - endZ);
+    if (endLen > 0.1 && !placedPortals.some(existing => Math.hypot(existing.x - endX, existing.z - endZ) < 2.2)) {
+      placedPortals.push({ x: endX, z: endZ });
+      emitPortalAt(endX, endZ, (prevX - endX) / endLen, (prevZ - endZ) / endLen, tunnel.width);
+    }
+  }
+
+  return {
+    portals: {
+      positions: new Float32Array(portalPositions),
+      normals: new Float32Array(portalNormals),
+      colors: new Float32Array(portalColors),
+      indices: new Uint32Array(portalIndices),
+    },
+    paths: finishMeshBufferBuilder(pathBuilder),
   };
 }
 
@@ -1750,4 +1972,39 @@ export function createBusGeometry(): CrucibleGeometry {
 /** @deprecated Use createDetailedMetroMeshes() */
 export function createMetroTrainGeometry(): CrucibleGeometry {
   return createDetailedMetroMeshes().body;
+}
+
+/**
+ * Builds a flat upward-facing luminous radar halo ring centered at (0, 0, 0) in XZ.
+ */
+export function createRadarRingGeometry(
+  innerRadius = 0.72,
+  outerRadius = 1.0,
+  segments = 32,
+): CrucibleGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  for (let index = 0; index <= segments; index++) {
+    const angle = (index / segments) * Math.PI * 2;
+    const cosAngle = Math.cos(angle);
+    const sinAngle = Math.sin(angle);
+    positions.push(
+      cosAngle * innerRadius, 0, sinAngle * innerRadius,
+      cosAngle * outerRadius, 0, sinAngle * outerRadius,
+    );
+    normals.push(0, 1, 0, 0, 1, 0);
+  }
+
+  for (let index = 0; index < segments; index++) {
+    const base = index * 2;
+    indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    indices: new Uint32Array(indices),
+  };
 }

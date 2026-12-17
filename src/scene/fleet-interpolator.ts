@@ -19,6 +19,7 @@ export interface InterpolatedBus {
   lng: number;
   headingRad: number;
   speedKmh: number;
+  distAlongRoute: number;
   nextStopName: string;
   etaSec: number;
   dts: string;
@@ -29,10 +30,19 @@ interface TrackedBusState {
   record: LiveBusRecord;
   observedAtMs: number;
   baseDistMeters: number;
+  renderedDistMeters: number;
+  renderedHeadingRad: number;
+  lastSampleMs: number;
 }
 
 const MIN_CONVOY_GAP_METERS = 16;
-const RIGHT_LANE_OFFSET_WORLD = 0.16; // 1.6m right of centerline (stays strictly inside paved lane for 0.41-wide bus)
+
+function lerpAngleRadians(current: number, target: number, factor: number): number {
+  let delta = target - current;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  return current + delta * factor;
+}
 
 export class FleetInterpolator {
   private tracked = new Map<string, TrackedBusState>();
@@ -65,10 +75,18 @@ export class FleetInterpolator {
       const existing = this.tracked.get(bus.plate);
       const busTs = bus.dts ? Date.parse(bus.dts) || nowMs : nowMs;
       if (!existing || busTs >= Date.parse(existing.record.dts || '0') - 5000) {
+        const sameVariant =
+          existing &&
+          existing.record.routeId === bus.routeId &&
+          existing.record.varId === bus.varId &&
+          Math.abs(existing.renderedDistMeters - bus.distAlongRoute) < 320;
         this.tracked.set(bus.plate, {
           record: bus,
           observedAtMs: nowMs,
           baseDistMeters: bus.distAlongRoute,
+          renderedDistMeters: sameVariant ? existing.renderedDistMeters : bus.distAlongRoute,
+          renderedHeadingRad: sameVariant ? existing.renderedHeadingRad : bus.headingRad,
+          lastSampleMs: sameVariant ? existing.lastSampleMs : nowMs,
         });
       }
     }
@@ -100,14 +118,25 @@ export class FleetInterpolator {
       }
 
       const elapsedSec = Math.max(0, Math.min(22, (nowMs - entry.observedAtMs) / 1000));
+      const frameDeltaSec = Math.max(0, Math.min(0.25, (nowMs - entry.lastSampleMs) / 1000));
       const speedMetersPerSec = (record.speedKmh * 1000) / 3600;
       const varKey = `${record.routeId}:${record.varId}`;
       const lookup = this.variantIndex.get(varKey);
       const maxDist = lookup ? lookup.totalMeters : record.routeLength;
-      const targetDist = Math.max(0, Math.min(maxDist, entry.baseDistMeters + speedMetersPerSec * elapsedSec * 0.72));
+      const predictedDist = Math.max(0, Math.min(maxDist, entry.baseDistMeters + speedMetersPerSec * elapsedSec * 0.72));
+
+      // Smoothly glide distance toward live EBMS updates instead of snapping every 3.5s shard refresh
+      let smoothedDist = predictedDist;
+      if (frameDeltaSec > 0 && Math.abs(predictedDist - entry.renderedDistMeters) < 280) {
+        const advancedDist = entry.renderedDistMeters + speedMetersPerSec * frameDeltaSec * 0.72;
+        const blendFactor = 1 - Math.exp(-frameDeltaSec * 2.6);
+        smoothedDist = Math.max(0, Math.min(maxDist, advancedDist + (predictedDist - advancedDist) * blendFactor));
+      }
+      entry.renderedDistMeters = smoothedDist;
+      entry.lastSampleMs = nowMs;
 
       if (!byVariant.has(varKey)) byVariant.set(varKey, []);
-      byVariant.get(varKey)!.push({ entry, varKey, targetDist, elapsedSec });
+      byVariant.get(varKey)!.push({ entry, varKey, targetDist: smoothedDist, elapsedSec });
     }
 
     // Queue buses along the actual curved polyline (never displace off-road!)
@@ -132,14 +161,13 @@ export class FleetInterpolator {
 
         if (lookup && lookup.flatXZ.length >= 4) {
           const sample = sampleFlatPolylineAtMeters(lookup.flatXZ, lookup.cumDist, finalDist);
-          // Slight right-hand traffic lane offset perpendicular to travel heading (stays inside road width)
-          const rightX = Math.sin(sample.headingRad) * RIGHT_LANE_OFFSET_WORLD;
-          const rightZ = Math.cos(sample.headingRad) * RIGHT_LANE_OFFSET_WORLD;
-          x = sample.x + rightX;
-          z = sample.z + rightZ;
+          const smoothHeading = lerpAngleRadians(item.entry.renderedHeadingRad, sample.headingRad, 0.45);
+          item.entry.renderedHeadingRad = smoothHeading;
+          x = sample.x;
+          z = sample.z;
           lat = sample.lat;
           lng = sample.lng;
-          headingRad = sample.headingRad;
+          headingRad = smoothHeading;
         }
 
         const dtsMs = record.dts ? Date.parse(record.dts) : item.entry.observedAtMs;
@@ -156,6 +184,7 @@ export class FleetInterpolator {
           lng,
           headingRad,
           speedKmh: record.speedKmh,
+          distAlongRoute: finalDist,
           nextStopName: record.nextStopName,
           etaSec: Math.max(0, Math.round(record.etaSec - item.elapsedSec)),
           dts: record.dts,
@@ -169,5 +198,9 @@ export class FleetInterpolator {
 
   count(): number {
     return this.tracked.size;
+  }
+
+  getVariantLookup(routeId: number, varId: number): RouteVariantLookup | undefined {
+    return this.variantIndex.get(`${routeId}:${varId}`);
   }
 }

@@ -1,5 +1,5 @@
 import './styles/app.css';
-import { computeMetroTrainsAtTime, getVietnamTimeParts } from './shared/metro.js';
+import { computeMetroTrainsAtTime } from './shared/metro.js';
 import type { LiveBusRecord } from '../worker/ebms.js';
 import type { TrafficSegment } from '../worker/traffic.js';
 import {
@@ -8,7 +8,9 @@ import {
   type EbmsStaticData,
   type SelectedEntity,
 } from './scene/radar-scene.js';
+import type { CityTrafficSummary, TrafficHotspot } from './scene/traffic-flow.js';
 import { renderInspector, type InspectorElements } from './ui/inspector.js';
+import { RadarIndicatorOverlay } from './ui/radar-indicators.js';
 import { queryRadarSearch, type SearchMatch } from './ui/search.js';
 import { buildShareUrl, parseShareState } from './ui/share-state.js';
 
@@ -25,22 +27,26 @@ interface TrafficApiResponse {
   segments: TrafficSegment[];
 }
 
-function formatHourClock(decimalHour: number): string {
-  const norm = ((decimalHour % 24) + 24) % 24;
-  const hours = Math.floor(norm);
-  const mins = Math.floor((norm - hours) * 60);
-  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+interface LightingModeOption {
+  label: string;
+  hour: number | null;
 }
+
+const LIGHTING_MODES: readonly LightingModeOption[] = [
+  { label: 'Live', hour: null },
+  { label: 'Ngày', hour: 13.5 },
+  { label: 'Chiều', hour: 17.6 },
+  { label: 'Đêm', hour: 21.0 },
+];
 
 async function bootstrap(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>('#radar-canvas');
+  const indicatorLayer = document.querySelector<HTMLElement>('#radar-indicators');
   const telemetryLine = document.querySelector<HTMLElement>('#telemetry-line');
   const searchInput = document.querySelector<HTMLInputElement>('#radar-search');
   const searchResults = document.querySelector<HTMLElement>('#search-results');
-  const timeLiveButton = document.querySelector<HTMLButtonElement>('#time-live-btn');
-  const timeReadout = document.querySelector<HTMLElement>('#time-readout');
-  const timeSlider = document.querySelector<HTMLInputElement>('#time-slider');
-  const dataSourceNote = document.querySelector<HTMLElement>('#data-source-note');
+  const themeCycleButton = document.querySelector<HTMLButtonElement>('#theme-cycle-btn');
+  const hotspotJumpButton = document.querySelector<HTMLButtonElement>('#hotspot-jump-btn');
   const drawerToggleButton = document.querySelector<HTMLButtonElement>('#drawer-toggle-btn');
   const controlsDrawer = document.querySelector<HTMLElement>('#controls-drawer');
   const mobileTelemetryCopy = document.querySelector<HTMLElement>('#mobile-telemetry-copy');
@@ -81,26 +87,50 @@ async function bootstrap(): Promise<void> {
   let isFollowingBus = false;
   let activePresetId = initialState.presetId ?? 'overview';
   let manualHour: number | null = typeof initialState.hour === 'number' ? initialState.hour : null;
+  let lightingModeIndex = 0;
   let shardCount = 5;
-  let tomTomConfigured = false;
-  let lastVisibleBusCount = 0;
-  let metroOperating = false;
-  let metroTrainCount = 0;
+  let latestTrafficSummary: CityTrafficSummary = scene.getTrafficSummary();
+  let latestHotspots: readonly TrafficHotspot[] = [];
+  let nextHotspotCursor = 0;
 
   if (manualHour !== null) {
     scene.setHourOverride(manualHour);
-    if (timeSlider) timeSlider.value = String(manualHour);
-    timeLiveButton?.classList.remove('is-active');
+    const matchedIndex = LIGHTING_MODES.findIndex(
+      option => option.hour !== null && Math.abs(option.hour - manualHour!) < 0.35,
+    );
+    lightingModeIndex = matchedIndex >= 0 ? matchedIndex : 1;
+    if (themeCycleButton) {
+      themeCycleButton.textContent = matchedIndex >= 0 ? LIGHTING_MODES[matchedIndex].label : `${Math.round(manualHour)}h`;
+    }
   }
 
-  scene.onThemeChange = (theme, snapshot) => {
+  // Camera presets
+  const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-preset]'));
+  const syncPresetButtons = (activeId: string | null) => {
+    presetButtons.forEach(button => button.classList.toggle('is-active', button.dataset.preset === activeId));
+  };
+  syncPresetButtons(activePresetId);
+
+  // On-radar clickable floating indicators
+  const indicatorOverlay = indicatorLayer
+    ? new RadarIndicatorOverlay(indicatorLayer, picked => {
+        syncPresetButtons(null);
+        if (picked.kind === 'bus') {
+          scene.selectBusByPlate(picked.plate, true);
+        } else if (picked.kind === 'metro') {
+          scene.selectMetroById(picked.trainId, true);
+        } else {
+          scene.selectHotspotById(picked.hotspot.id, true);
+        }
+      })
+    : null;
+
+  scene.onRadarIndicators = indicators => {
+    indicatorOverlay?.update(indicators);
+  };
+
+  scene.onThemeChange = theme => {
     document.documentElement.dataset.theme = theme;
-    if (timeReadout) {
-      timeReadout.textContent = manualHour === null ? `Live ${formatHourClock(snapshot.hour)}` : formatHourClock(snapshot.hour);
-    }
-    if (manualHour === null && timeSlider) {
-      timeSlider.value = snapshot.hour.toFixed(1);
-    }
     const orientation = scene.cameraRig.getOrientationState();
     if (compassArrow) {
       const degrees = Math.round((-orientation.yaw * 180) / Math.PI);
@@ -122,19 +152,33 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  scene.onFrameStats = visibleCount => {
-    lastVisibleBusCount = visibleCount;
-  };
-
   const updateTelemetryText = () => {
     const trackedTotal = scene.interpolator.count();
-    const metroPart = metroOperating ? `${metroTrainCount} tàu Metro` : 'Metro nghỉ đêm';
-    const trafficPart = tomTomConfigured ? 'TomTom live' : 'Chưa gắn key TomTom';
-    const summary = `${trackedTotal} xe buýt live / ${metroPart} / ${trafficPart}`;
-    telemetryLine.textContent = summary;
-    if (mobileTelemetryCopy) {
-      mobileTelemetryCopy.textContent = `${trackedTotal} buýt / ${metroPart}`;
+    const avgSpeed = latestTrafficSummary.averageSpeedKmh;
+    const hotspotCount = latestHotspots.length;
+    if (trackedTotal === 0) {
+      telemetryLine.textContent = 'Đang đồng bộ giao thông...';
+      if (mobileTelemetryCopy) mobileTelemetryCopy.textContent = 'Đang đồng bộ...';
+      return;
     }
+
+    const speedPart = avgSpeed > 0 ? `TB ${avgSpeed} km/h` : 'Đang đo tốc độ';
+    const hotspotPart = hotspotCount > 0 ? ` / ${hotspotCount} điểm ùn` : '';
+    telemetryLine.textContent = `${trackedTotal} xe live / ${speedPart}${hotspotPart}`;
+    if (mobileTelemetryCopy) {
+      mobileTelemetryCopy.textContent = `${trackedTotal} xe / ${speedPart}`;
+    }
+
+    if (hotspotJumpButton) {
+      hotspotJumpButton.hidden = hotspotCount === 0;
+      hotspotJumpButton.textContent = `Điểm ùn (${hotspotCount})`;
+    }
+  };
+
+  scene.onTrafficUpdate = (summary, hotspots) => {
+    latestTrafficSummary = summary;
+    latestHotspots = hotspots;
+    updateTelemetryText();
   };
 
   // Start rendering city & landmarks immediately while shards stream in
@@ -152,30 +196,26 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  // Metro 1 client-side timetable refresh every 1s (matches /api/metro)
+  // Metro 1 client-side timetable refresh every 1s
   const refreshMetro = () => {
     const state = computeMetroTrainsAtTime(Date.now());
-    metroOperating = state.operating;
-    metroTrainCount = state.trains.length;
     scene.setMetroTrains(state.trains);
   };
   refreshMetro();
-  window.setInterval(() => {
-    refreshMetro();
-    updateTelemetryText();
-  }, 1000);
+  window.setInterval(refreshMetro, 1000);
 
   // Fetch metadata + all shards once on boot, then round-robin one shard every 3.5s
   let nextShard = 0;
   let pendingInitialBusSelect = initialState.busPlate ?? null;
 
-  async function pollShard(shardIdx: number): Promise<void> {
+  async function pollShard(shardIndex: number): Promise<void> {
     try {
-      const response = await fetch(`/api/buses?shard=${shardIdx}`);
+      const response = await fetch(`/api/buses?shard=${shardIndex}`);
       if (!response.ok) return;
       const payload = (await response.json()) as BusesApiResponse;
       shardCount = payload.shardCount || shardCount;
       scene.interpolator.ingestShard(payload.buses, Date.now());
+      scene.markTrafficDirty();
       updateTelemetryText();
 
       if (pendingInitialBusSelect) {
@@ -197,14 +237,7 @@ async function bootstrap(): Promise<void> {
       const response = await fetch('/api/traffic');
       if (!response.ok) return;
       const payload = (await response.json()) as TrafficApiResponse;
-      tomTomConfigured = payload.configured;
       scene.setTrafficSegments(payload.segments ?? []);
-      if (dataSourceNote) {
-        dataSourceNote.textContent = tomTomConfigured
-          ? 'Kéo: di chuyển / Chuột phải hoặc 2 ngón: xoay 3D / TomTom, ebms.vn, OSM'
-          : 'Kéo: di chuyển / Chuột phải hoặc 2 ngón: xoay 3D / Nguồn: ebms.vn, OSM';
-      }
-      updateTelemetryText();
     } catch {
       // Ignore transient traffic polling errors
     }
@@ -213,19 +246,18 @@ async function bootstrap(): Promise<void> {
   try {
     const metaRes = await fetch('/api/meta');
     if (metaRes.ok) {
-      const meta = (await metaRes.json()) as { shardCount: number; tomTomConfigured: boolean };
+      const meta = (await metaRes.json()) as { shardCount: number };
       shardCount = meta.shardCount || shardCount;
-      tomTomConfigured = Boolean(meta.tomTomConfigured);
     }
   } catch {
     // Fallback to default shard count
   }
 
-  // Initial staggered load of all 5 shards so the city fills in ~1s
   Promise.all(Array.from({ length: shardCount }, (_, index) => pollShard(index))).then(() => {
+    scene.markTrafficDirty();
     updateTelemetryText();
   });
-  pollTraffic();
+  void pollTraffic();
 
   window.setInterval(() => {
     if (document.hidden) return;
@@ -238,7 +270,7 @@ async function bootstrap(): Promise<void> {
     void pollTraffic();
   }, 60000);
 
-  // Mobile controls drawer & map navigation buttons
+  // Mobile drawer & map navigation buttons
   drawerToggleButton?.addEventListener('click', () => {
     const nextOpen = drawerToggleButton.getAttribute('aria-expanded') !== 'true';
     drawerToggleButton.setAttribute('aria-expanded', String(nextOpen));
@@ -261,12 +293,23 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  // Camera presets
-  const presetButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-preset]'));
-  const syncPresetButtons = (activeId: string | null) => {
-    presetButtons.forEach(button => button.classList.toggle('is-active', button.dataset.preset === activeId));
-  };
-  syncPresetButtons(activePresetId);
+  // Compact 1-click lighting mode cycle (Live -> Day -> Dusk -> Night)
+  themeCycleButton?.addEventListener('click', () => {
+    lightingModeIndex = (lightingModeIndex + 1) % LIGHTING_MODES.length;
+    const mode = LIGHTING_MODES[lightingModeIndex];
+    manualHour = mode.hour;
+    scene.setHourOverride(mode.hour);
+    themeCycleButton.textContent = mode.label;
+  });
+
+  // 1-click traffic hotspot focus cycle
+  hotspotJumpButton?.addEventListener('click', () => {
+    if (latestHotspots.length === 0) return;
+    const hotspot = latestHotspots[nextHotspotCursor % latestHotspots.length];
+    nextHotspotCursor = (nextHotspotCursor + 1) % latestHotspots.length;
+    syncPresetButtons(null);
+    scene.selectHotspotById(hotspot.id, true);
+  });
 
   presetButtons.forEach(button => {
     button.addEventListener('click', () => {
@@ -276,36 +319,6 @@ async function bootstrap(): Promise<void> {
       scene.setFollowBus(null);
       scene.cameraRig.flyToPreset(presetId);
       syncPresetButtons(presetId);
-    });
-  });
-
-  // Time controls
-  const quickTimeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-hour]'));
-  const applyManualHour = (hour: number | null) => {
-    manualHour = hour;
-    scene.setHourOverride(hour);
-    timeLiveButton?.classList.toggle('is-active', hour === null);
-    quickTimeButtons.forEach(button => {
-      const buttonHour = Number.parseFloat(button.dataset.hour || '-1');
-      button.classList.toggle('is-active', hour !== null && Math.abs(buttonHour - hour) < 0.25);
-    });
-    if (hour === null && timeSlider) {
-      const vn = getVietnamTimeParts(Date.now());
-      timeSlider.value = vn.decimalHour.toFixed(1);
-    } else if (hour !== null && timeSlider) {
-      timeSlider.value = hour.toFixed(1);
-    }
-  };
-
-  timeLiveButton?.addEventListener('click', () => applyManualHour(null));
-  timeSlider?.addEventListener('input', () => {
-    const hourValue = Number.parseFloat(timeSlider.value);
-    if (Number.isFinite(hourValue)) applyManualHour(hourValue);
-  });
-  quickTimeButtons.forEach(button => {
-    button.addEventListener('click', () => {
-      const hourValue = Number.parseFloat(button.dataset.hour || '13.5');
-      applyManualHour(hourValue);
     });
   });
 
@@ -335,15 +348,15 @@ async function bootstrap(): Promise<void> {
     searchResults.innerHTML = currentMatches
       .map(
         (item, index) =>
-          `<button type="button" class="search-result-item" data-match-idx="${index}"><span>${escapeHtml(item.label)}</span><span class="search-result-meta">${escapeHtml(item.meta)}</span></button>`,
+          `<button type="button" class="search-result-item" data-match-index="${index}"><span>${escapeHtml(item.label)}</span><span class="search-result-meta">${escapeHtml(item.meta)}</span></button>`,
       )
       .join('');
   });
 
   searchResults?.addEventListener('click', event => {
-    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-match-idx]');
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-match-index]');
     if (!target) return;
-    const match = currentMatches[Number(target.dataset.matchIdx)];
+    const match = currentMatches[Number(target.dataset.matchIndex)];
     if (!match) return;
     closeSearch();
     if (match.kind === 'bus') {
@@ -436,7 +449,6 @@ async function bootstrap(): Promise<void> {
         renderInspector(inspector, currentSelection, false);
       }
     }
-    void lastVisibleBusCount;
   }, 1000);
 }
 
