@@ -1,5 +1,4 @@
 import { CrucibleRenderer, box, projectToScreen } from '@codepawlhq/crucible';
-import { latLngToWorld } from '../shared/geo.js';
 import { getMetroWorldTrack, type MetroTrainState } from '../shared/metro.js';
 import type { TrafficSegment } from '../../worker/traffic.js';
 import { resolveSaigonAtmosphere, type SaigonAtmosphereSnapshot } from './atmosphere.js';
@@ -8,17 +7,30 @@ import { FleetInterpolator, type InterpolatedBus } from './fleet-interpolator.js
 import {
   buildFlatPolygonsGeometry,
   buildRibbonsGeometry,
-  createBusGeometry,
-  createMetroTrainGeometry,
-  extrudePolygonsToGeometry,
+  createDetailedBusMeshes,
+  createDetailedMetroMeshes,
+  createTreeGeometry,
+  extrudeBuildingsSplitGeometry,
 } from './geometry-builders.js';
-import { createSaigonLandmarks, type LandmarkTag, type ScenePart } from './landmarks.js';
+import {
+  HERO_LANDMARK_EXCLUSIONS,
+  createSaigonLandmarks,
+  type LandmarkTag,
+  type ScenePart,
+} from './landmarks.js';
+import {
+  createBuildingFacadeTextures,
+  createRoadTextures,
+  createWaterNormalTexture,
+} from './textures.js';
 
 export interface CityStaticData {
-  buildings: Array<{ xz: number[]; h: number }>;
-  roads: Array<{ kind: string; name: string; xz: number[] }>;
+  buildings: Array<{ xz: number[]; h: number; k?: number }>;
+  roads: Array<{ kind: string; name: string; bridge?: number; xz: number[] }>;
   waterPolys: number[][];
   waterways: Array<{ kind: string; xz: number[] }>;
+  parks?: number[][];
+  treePoints?: number[];
   saigonRiverRibbon: number[];
 }
 
@@ -74,21 +86,16 @@ const MAX_BUS_SLOTS = 1200;
 const MAX_METRO_SLOTS = 18;
 const MAX_TRAFFIC_SLOTS = 32;
 
-const Y_WATER = 0.03;
 const Y_GROUND = 0.0;
-const Y_ROADS = 0.07;
-const Y_TRAFFIC = 0.12;
+const Y_WATER = 0.020;
+const Y_PARK = 0.032;
+const Y_ROADS = 0.075;
+const Y_BRIDGES = 0.36;
+const Y_TRAFFIC = 0.125;
+const Y_SELECTED_ROUTE = 0.16;
 const Y_METRO_VIADUCT = 0.95;
-const Y_SELECTED_ROUTE = 0.18;
-const Y_BUS = 0.28;
-const Y_METRO_TRAIN = 1.22;
-
-const HERO_EXCLUSION_CENTERS = [
-  latLngToWorld(10.7949, 106.7219), // Landmark 81
-  latLngToWorld(10.7716, 106.7044), // Bitexco
-  latLngToWorld(10.7725, 106.6980), // Cho Ben Thanh
-  latLngToWorld(10.7798, 106.6990), // Nha tho Duc Ba
-];
+const Y_BUS = 0.085;
+const Y_METRO_TRAIN = 0.96;
 
 function hashPlate(plate: string): number {
   let hash = 0;
@@ -146,9 +153,8 @@ function writeRibbonSegmentMatrix(target: Float32Array, ax: number, az: number, 
 
 function routeColorFromNo(routeNo: string): [number, number, number] {
   const numeric = Number.parseInt(routeNo.replace(/\D/g, ''), 10) || 1;
-  // Electric bus / metro feeder routes or distinct legible HCMC palette
   if (routeNo.startsWith('D') || numeric === 1 || numeric === 152) {
-    return [0.16, 0.68, 0.45]; // VinBus / signature Saigon green
+    return [0.16, 0.68, 0.45];
   }
   const palette: Array<[number, number, number]> = [
     [0.14, 0.56, 0.92],
@@ -167,14 +173,24 @@ export class SaigonRadarScene {
   readonly interpolator = new FleetInterpolator();
 
   private groundPart: ScenePart;
+  private parksPart: ScenePart;
   private waterPart: ScenePart;
-  private buildingsPart: ScenePart;
+  private buildingWallsPart: ScenePart;
+  private buildingRoofsPart: ScenePart;
   private roadsPart: ScenePart;
+  private bridgesPart: ScenePart;
   private metroViaductPart: ScenePart;
   private selectedRoutePart: ScenePart | null = null;
   private landmarkTags: LandmarkTag[];
-  private busPool: ScenePart[] = [];
-  private metroPool: ScenePart[] = [];
+  private treeParts: ScenePart[] = [];
+  private busBodyPool: ScenePart[] = [];
+  private busTrimPool: ScenePart[] = [];
+  private busHeadlightPool: ScenePart[] = [];
+  private busTaillightPool: ScenePart[] = [];
+  private metroBodyPool: ScenePart[] = [];
+  private metroTrimPool: ScenePart[] = [];
+  private metroHeadlightPool: ScenePart[] = [];
+  private metroTaillightPool: ScenePart[] = [];
   private trafficPool: ScenePart[] = [];
 
   private activeBuses: InterpolatedBus[] = [];
@@ -218,14 +234,32 @@ export class SaigonRadarScene {
     }
     this.interpolator.registerVariants(ebmsData.routes);
 
+    // Procedural PBR textures (building facades + night windows, road lane markings, water ripples)
+    const facadeTextures = createBuildingFacadeTextures();
+    const roadTextures = createRoadTextures();
+    const waterNormal = createWaterNormalTexture();
+
     const groundGeom = buildFlatPolygonsGeometry([[-950, -950, 950, -950, 950, 950, -950, 950]], Y_GROUND);
     this.groundPart = {
       name: 'saigon-ground',
       geometry: groundGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.92, 0.92, 0.93], metallic: 0.0, roughness: 0.95, emission: 0 },
+      material: { color: [0.84, 0.85, 0.86], metallic: 0.0, roughness: 0.95, emission: 0 },
       castShadow: false,
       receiveShadow: true,
+      visible: true,
+    };
+
+    const parkPolys = cityData.parks && cityData.parks.length > 0 ? cityData.parks : [[0, 0, 0.1, 0, 0.1, 0.1]];
+    const parksGeom = buildFlatPolygonsGeometry(parkPolys, Y_PARK);
+    this.parksPart = {
+      name: 'saigon-parks',
+      geometry: parksGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: { color: [0.44, 0.70, 0.42], metallic: 0.0, roughness: 0.92, emission: 0 },
+      castShadow: false,
+      receiveShadow: true,
+      visible: true,
     };
 
     const waterPolys = cityData.waterPolys.slice();
@@ -236,18 +270,24 @@ export class SaigonRadarScene {
     if (cityData.saigonRiverRibbon?.length >= 4) {
       waterwayLines.push({ xz: cityData.saigonRiverRibbon, width: 32 });
     }
-    const waterRibbonGeom = buildRibbonsGeometry(waterwayLines, Y_WATER);
-    const waterPolyGeom = buildFlatPolygonsGeometry(waterPolys, Y_WATER - 0.01);
-
-    // Merge water polygons + river ribbon into one static mesh
+    const waterRibbonGeom = buildRibbonsGeometry(waterwayLines, Y_WATER, 0, 0.08);
+    const waterPolyGeom = buildFlatPolygonsGeometry(waterPolys, Y_WATER - 0.005, 0.06);
     const mergedWater = mergeGeometries([waterPolyGeom, waterRibbonGeom]);
     this.waterPart = {
       name: 'saigon-water',
       geometry: mergedWater,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.40, 0.60, 0.76], metallic: 0.15, roughness: 0.22, emission: 0 },
+      material: {
+        color: [0.22, 0.48, 0.68],
+        metallic: 0.25,
+        roughness: 0.16,
+        emission: 0,
+        normalMap: waterNormal,
+        normalScale: [0.65, 0.65],
+      },
       castShadow: false,
       receiveShadow: true,
+      visible: true,
     };
 
     const buildingInputs = cityData.buildings
@@ -255,35 +295,111 @@ export class SaigonRadarScene {
         if (building.xz.length < 2) return false;
         const bx = building.xz[0];
         const bz = building.xz[1];
-        return !HERO_EXCLUSION_CENTERS.some(center => Math.hypot(bx - center.x, bz - center.z) < 4.5);
+        return !HERO_LANDMARK_EXCLUSIONS.some(
+          center => Math.hypot(bx - center.x, bz - center.z) < center.radius,
+        );
       })
       .map(building => ({
         xz: building.xz,
         height: building.h,
         baseY: 0,
+        kind: building.k ?? 0,
       }));
-    const buildingsGeom = extrudePolygonsToGeometry(buildingInputs);
-    this.buildingsPart = {
-      name: 'saigon-buildings',
-      geometry: buildingsGeom,
+    const splitBuildings = extrudeBuildingsSplitGeometry(buildingInputs);
+    this.buildingWallsPart = {
+      name: 'saigon-building-walls',
+      geometry: splitBuildings.walls,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.95, 0.95, 0.96], metallic: 0.04, roughness: 0.78, emission: 0 },
+      material: {
+        color: [0.97, 0.97, 0.98],
+        metallic: 0.12,
+        roughness: 0.62,
+        emission: 0,
+        emissiveColor: [1.0, 0.95, 0.85],
+        map: facadeTextures.map,
+        emissiveMap: facadeTextures.emissiveMap,
+        normalMap: facadeTextures.normalMap,
+        normalScale: [0.7, 0.7],
+      },
       castShadow: true,
       receiveShadow: true,
+      visible: true,
     };
 
-    const roadRibbons = cityData.roads.map(road => ({
-      xz: road.xz,
-      width: road.kind === 'motorway' || road.kind === 'trunk' ? 1.5 : road.kind === 'primary' ? 1.1 : 0.7,
-    }));
-    const roadsGeom = buildRibbonsGeometry(roadRibbons, Y_ROADS);
+    this.buildingRoofsPart = {
+      name: 'saigon-building-roofs',
+      geometry: splitBuildings.roofs,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.93, 0.93, 0.94],
+        metallic: 0.04,
+        roughness: 0.86,
+        emission: 0,
+      },
+      castShadow: true,
+      receiveShadow: true,
+      visible: true,
+    };
+
+    const groundRoadRibbons: Array<{ xz: number[]; width: number }> = [];
+    const bridgeRibbons: Array<{ xz: number[]; width: number }> = [];
+    for (const road of cityData.roads) {
+      const width =
+        road.kind === 'motorway' || road.kind === 'trunk'
+          ? 1.75
+          : road.kind === 'primary'
+          ? 1.25
+          : road.kind === 'secondary'
+          ? 0.88
+          : 0.62;
+      if (road.bridge) {
+        bridgeRibbons.push({ xz: road.xz, width });
+      } else {
+        groundRoadRibbons.push({ xz: road.xz, width });
+      }
+    }
+
+    const roadsGeom = buildRibbonsGeometry(groundRoadRibbons, Y_ROADS, 0, 0.45);
     this.roadsPart = {
       name: 'saigon-roads',
       geometry: roadsGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.66, 0.67, 0.70], metallic: 0.0, roughness: 0.9, emission: 0, emissiveColor: [0.65, 0.46, 0.28] },
+      material: {
+        color: [0.76, 0.77, 0.80],
+        metallic: 0.0,
+        roughness: 0.88,
+        emission: 0,
+        emissiveColor: [1.0, 0.86, 0.65],
+        map: roadTextures.map,
+        emissiveMap: roadTextures.emissiveMap,
+      },
       castShadow: false,
       receiveShadow: true,
+      visible: true,
+    };
+
+    const bridgesGeom = buildRibbonsGeometry(
+      bridgeRibbons.length > 0 ? bridgeRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
+      Y_BRIDGES,
+      0.24,
+      0.45,
+    );
+    this.bridgesPart = {
+      name: 'saigon-bridges',
+      geometry: bridgesGeom,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.82, 0.84, 0.86],
+        metallic: 0.05,
+        roughness: 0.8,
+        emission: 0,
+        emissiveColor: [1.0, 0.86, 0.65],
+        map: roadTextures.map,
+        emissiveMap: roadTextures.emissiveMap,
+      },
+      castShadow: true,
+      receiveShadow: true,
+      visible: bridgeRibbons.length > 0,
     };
 
     const metroTrack = getMetroWorldTrack();
@@ -292,49 +408,169 @@ export class SaigonRadarScene {
       name: 'metro-line-1-viaduct',
       geometry: viaductGeom,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: { color: [0.20, 0.56, 0.88], metallic: 0.1, roughness: 0.5, emission: 0.25, emissiveColor: [0.18, 0.56, 0.92] },
+      material: {
+        color: [0.20, 0.56, 0.88],
+        metallic: 0.1,
+        roughness: 0.5,
+        emission: 0.25,
+        emissiveColor: [0.18, 0.56, 0.92],
+      },
       castShadow: true,
       receiveShadow: true,
+      visible: true,
     };
 
-    const landmarks = createSaigonLandmarks();
-    this.landmarkTags = landmarks.tagged;
-
-    const busGeometry = createBusGeometry();
-    for (let i = 0; i < MAX_BUS_SLOTS; i++) {
-      this.busPool.push({
-        name: `bus-slot-${i}`,
-        geometry: busGeometry,
-        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    // Instanced urban & park trees (1 draw call for up to 1,700 trees)
+    const treeGeometry = createTreeGeometry();
+    const treePoints = cityData.treePoints ?? [];
+    for (let i = 0; i + 2 < treePoints.length; i += 3) {
+      const tx = treePoints[i];
+      const tz = treePoints[i + 1];
+      const scale = treePoints[i + 2];
+      const matrix = new Float32Array(16);
+      writeYawMatrix(matrix, tx, Y_PARK, tz, (i * 0.618) % (Math.PI * 2), scale);
+      this.treeParts.push({
+        name: `tree-${i / 3}`,
+        geometry: treeGeometry,
+        matrix,
         material: {
-          color: [0.16, 0.68, 0.45],
-          metallic: 0.18,
-          roughness: 0.32,
-          emission: 0.15,
-          emissiveColor: [0.2, 0.75, 0.5],
+          color: [0.92, 0.96, 0.90],
+          metallic: 0.0,
+          roughness: 0.88,
+          emission: 0,
         },
         castShadow: false,
-        receiveShadow: false,
-        hidden: true,
+        receiveShadow: true,
+        visible: true,
       });
     }
 
-    const metroGeometry = createMetroTrainGeometry();
-    for (let i = 0; i < MAX_METRO_SLOTS; i++) {
-      this.metroPool.push({
-        name: `metro-slot-${i}`,
-        geometry: metroGeometry,
+    const landmarks = createSaigonLandmarks(facadeTextures);
+    this.landmarkTags = landmarks.tagged;
+
+    const busMeshes = createDetailedBusMeshes();
+    for (let i = 0; i < MAX_BUS_SLOTS; i++) {
+      this.busBodyPool.push({
+        name: `bus-body-${i}`,
+        geometry: busMeshes.body,
         matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
         material: {
-          color: [0.12, 0.64, 0.96],
-          metallic: 0.35,
-          roughness: 0.25,
-          emission: 0.45,
-          emissiveColor: [0.25, 0.74, 1.0],
+          color: [0.16, 0.68, 0.45],
+          metallic: 0.22,
+          roughness: 0.34,
+          emission: 0.12,
+          emissiveColor: [0.2, 0.75, 0.5],
+        },
+        castShadow: false,
+        receiveShadow: true,
+        visible: false,
+      });
+      this.busTrimPool.push({
+        name: `bus-trim-${i}`,
+        geometry: busMeshes.trim,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.48,
+          roughness: 0.22,
+          emission: 0,
         },
         castShadow: false,
         receiveShadow: false,
-        hidden: true,
+        visible: false,
+      });
+      this.busHeadlightPool.push({
+        name: `bus-head-${i}`,
+        geometry: busMeshes.headlights,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.05,
+          roughness: 0.2,
+          emission: 0.55,
+          emissiveColor: [1.0, 0.94, 0.78],
+        },
+        castShadow: false,
+        receiveShadow: false,
+        visible: false,
+      });
+      this.busTaillightPool.push({
+        name: `bus-tail-${i}`,
+        geometry: busMeshes.taillights,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.05,
+          roughness: 0.2,
+          emission: 0.45,
+          emissiveColor: [1.0, 0.16, 0.12],
+        },
+        castShadow: false,
+        receiveShadow: false,
+        visible: false,
+      });
+    }
+
+    const metroMeshes = createDetailedMetroMeshes();
+    for (let i = 0; i < MAX_METRO_SLOTS; i++) {
+      this.metroBodyPool.push({
+        name: `metro-body-${i}`,
+        geometry: metroMeshes.body,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.42,
+          roughness: 0.26,
+          emission: 0.14,
+          emissiveColor: [0.3, 0.72, 1.0],
+        },
+        castShadow: false,
+        receiveShadow: true,
+        visible: false,
+      });
+      this.metroTrimPool.push({
+        name: `metro-trim-${i}`,
+        geometry: metroMeshes.trim,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.52,
+          roughness: 0.2,
+          emission: 0,
+        },
+        castShadow: false,
+        receiveShadow: false,
+        visible: false,
+      });
+      this.metroHeadlightPool.push({
+        name: `metro-head-${i}`,
+        geometry: metroMeshes.headlights,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.05,
+          roughness: 0.2,
+          emission: 0.9,
+          emissiveColor: [1.0, 0.95, 0.82],
+        },
+        castShadow: false,
+        receiveShadow: false,
+        visible: false,
+      });
+      this.metroTaillightPool.push({
+        name: `metro-tail-${i}`,
+        geometry: metroMeshes.taillights,
+        matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        material: {
+          color: [1, 1, 1],
+          metallic: 0.05,
+          roughness: 0.2,
+          emission: 0.65,
+          emissiveColor: [1.0, 0.18, 0.14],
+        },
+        castShadow: false,
+        receiveShadow: false,
+        visible: false,
       });
     }
 
@@ -353,30 +589,19 @@ export class SaigonRadarScene {
         },
         castShadow: false,
         receiveShadow: false,
-        hidden: true,
+        visible: false,
       });
     }
 
-    const allParts: ScenePart[] = [
-      this.groundPart,
-      this.waterPart,
-      this.buildingsPart,
-      this.roadsPart,
-      this.metroViaductPart,
-      ...landmarks.parts,
-      ...this.busPool,
-      ...this.metroPool,
-      ...this.trafficPool,
-    ];
-
+    const allParts = this.baseStaticParts();
     this.renderer = new CrucibleRenderer(canvas, allParts as never[], {
       world: true,
       ground: false,
       depth: true,
       samples: 4,
       pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-      memoryBudgetMiB: 256,
-      shadowBounds: { min: [-280, 0, -280], max: [280, 60, 280] },
+      memoryBudgetMiB: 384,
+      shadowBounds: { min: [-300, 0, -300], max: [300, 65, 300] },
     });
 
     this.syncCanvasSize();
@@ -403,7 +628,7 @@ export class SaigonRadarScene {
 
   setLayers(next: Partial<LayerVisibility>): void {
     this.layers = { ...this.layers, ...next };
-    this.metroViaductPart.hidden = !this.layers.metro;
+    this.metroViaductPart.visible = this.layers.metro;
     this.renderer.updateParts([this.metroViaductPart] as never[], { shadows: false, checks: false });
   }
 
@@ -429,7 +654,7 @@ export class SaigonRadarScene {
       const route = this.routeById.get(found.routeId);
       this.setSelectedRoute(found.routeId);
       if (flyTo) {
-        this.cameraRig.flyToPoint(found.x, found.z, 36);
+        this.cameraRig.flyToPoint(found.x, found.z, 20);
       }
       this.onSelect?.({ kind: 'bus', bus: found, routeName: route?.name || '' });
     }
@@ -445,7 +670,7 @@ export class SaigonRadarScene {
   setSelectedRoute(routeId: number | null, flyTo = false): void {
     this.selectedRouteId = routeId;
     if (this.selectedRoutePart) {
-      this.selectedRoutePart.hidden = true;
+      this.selectedRoutePart.visible = false;
     }
     const allStatic = this.baseStaticParts();
     if (routeId === null) {
@@ -473,6 +698,7 @@ export class SaigonRadarScene {
       },
       castShadow: false,
       receiveShadow: false,
+      visible: true,
     };
     this.renderer.replaceParts([...allStatic, this.selectedRoutePart] as never[]);
 
@@ -486,13 +712,23 @@ export class SaigonRadarScene {
   private baseStaticParts(): ScenePart[] {
     return [
       this.groundPart,
+      this.parksPart,
       this.waterPart,
-      this.buildingsPart,
+      this.buildingWallsPart,
+      this.buildingRoofsPart,
       this.roadsPart,
+      this.bridgesPart,
       this.metroViaductPart,
+      ...this.treeParts,
       ...this.landmarkTags.map(tag => tag.part),
-      ...this.busPool,
-      ...this.metroPool,
+      ...this.busBodyPool,
+      ...this.busTrimPool,
+      ...this.busHeadlightPool,
+      ...this.busTaillightPool,
+      ...this.metroBodyPool,
+      ...this.metroTrimPool,
+      ...this.metroHeadlightPool,
+      ...this.metroTaillightPool,
       ...this.trafficPool,
     ];
   }
@@ -509,7 +745,7 @@ export class SaigonRadarScene {
     const clickY = clientY - rect.top;
     const cameraFrame = this.cameraRig.step(0);
 
-    let bestDist = 26; // px hit radius
+    let bestDist = 26;
     let pickedBus: InterpolatedBus | null = null;
     let pickedTrain: MetroTrainState | null = null;
 
@@ -517,7 +753,7 @@ export class SaigonRadarScene {
       for (const bus of this.activeBuses) {
         const projected = projectToScreen(
           cameraFrame,
-          [bus.x, Y_BUS + 0.35, bus.z],
+          [bus.x, Y_BUS + 0.45, bus.z],
           rect.width,
           rect.height,
           { world: true },
@@ -536,7 +772,7 @@ export class SaigonRadarScene {
       for (const train of this.activeTrains) {
         const projected = projectToScreen(
           cameraFrame,
-          [train.x, Y_METRO_TRAIN + 0.4, train.z],
+          [train.x, Y_METRO_TRAIN + 0.45, train.z],
           rect.width,
           rect.height,
           { world: true },
@@ -604,22 +840,30 @@ export class SaigonRadarScene {
     const hour = this.currentVietnamHour();
     const atmosphere = resolveSaigonAtmosphere(hour);
 
-    if (!this.lastAtmosphere || this.lastAtmosphere.uiTheme !== atmosphere.uiTheme) {
-      this.onThemeChange?.(atmosphere.uiTheme, atmosphere);
-    } else {
-      this.onThemeChange?.(atmosphere.uiTheme, atmosphere);
-    }
+    this.onThemeChange?.(atmosphere.uiTheme, atmosphere);
     this.lastAtmosphere = atmosphere;
 
     const dirtyParts: ScenePart[] = [];
 
-    // Update static environment tints smoothly
     this.groundPart.material.color = atmosphere.groundColor;
+    this.parksPart.material.color = atmosphere.parkColor;
     this.waterPart.material.color = atmosphere.waterColor;
-    this.buildingsPart.material.color = atmosphere.buildingColor;
+    this.buildingWallsPart.material.color = atmosphere.buildingColor;
+    this.buildingWallsPart.material.emission = atmosphere.buildingWindowEmission;
+    this.buildingRoofsPart.material.color = atmosphere.roofColor;
     this.roadsPart.material.color = atmosphere.roadColor;
     this.roadsPart.material.emission = atmosphere.roadEmission;
-    dirtyParts.push(this.groundPart, this.waterPart, this.buildingsPart, this.roadsPart);
+    this.bridgesPart.material.color = atmosphere.roadColor;
+    this.bridgesPart.material.emission = atmosphere.roadEmission;
+    dirtyParts.push(
+      this.groundPart,
+      this.parksPart,
+      this.waterPart,
+      this.buildingWallsPart,
+      this.buildingRoofsPart,
+      this.roadsPart,
+      this.bridgesPart,
+    );
 
     const nightFactor = atmosphere.nightFactor;
     for (const tag of this.landmarkTags) {
@@ -633,7 +877,6 @@ export class SaigonRadarScene {
       dirtyParts.push(tag.part);
     }
 
-    // Interpolate live bus fleet
     const routeFilter = this.selectedRouteId !== null && !this.selectedBusPlate
       ? this.routeById.get(this.selectedRouteId)?.routeNo ?? null
       : null;
@@ -642,32 +885,54 @@ export class SaigonRadarScene {
 
     let followBus: InterpolatedBus | null = null;
     for (let i = 0; i < MAX_BUS_SLOTS; i++) {
-      const part = this.busPool[i];
+      const bodyPart = this.busBodyPool[i];
+      const trimPart = this.busTrimPool[i];
+      const headPart = this.busHeadlightPool[i];
+      const tailPart = this.busTaillightPool[i];
+
       if (i < busCount) {
         const bus = this.activeBuses[i];
         const isSelected = bus.plate === this.selectedBusPlate;
         if (this.followBusPlate && bus.plate === this.followBusPlate) {
           followBus = bus;
         }
-        const scale = isSelected ? 1.55 : 1.0;
+        const scale = isSelected ? 1.28 : 1.0;
         const baseColor = routeColorFromNo(bus.routeNo);
         let renderX = bus.x;
         let renderZ = bus.z;
         if (bus.speedKmh < 1) {
-          const lateralSlot = (hashPlate(bus.plate) % 5) - 2;
-          const lateralOffset = lateralSlot * 1.15;
-          renderX += -Math.sin(bus.headingRad) * lateralOffset;
-          renderZ += -Math.cos(bus.headingRad) * lateralOffset;
+          const hash = hashPlate(bus.plate);
+          const lateralSlot = (hash % 3) - 1;
+          const longitudinalSlot = ((hash >> 2) % 4) - 1.5;
+          const lateralOffset = lateralSlot * 1.45;
+          const longOffset = longitudinalSlot * 3.1;
+          renderX += Math.cos(bus.headingRad) * longOffset - Math.sin(bus.headingRad) * lateralOffset;
+          renderZ += -Math.sin(bus.headingRad) * longOffset - Math.cos(bus.headingRad) * lateralOffset;
         }
-        part.hidden = false;
-        writeYawMatrix(part.matrix, renderX, Y_BUS, renderZ, bus.headingRad, scale);
-        part.material.color = isSelected ? [1.0, 0.72, 0.25] : baseColor;
-        part.material.emissiveColor = isSelected ? [1.0, 0.75, 0.28] : baseColor;
-        part.material.emission = isSelected ? 1.4 : 0.16 + nightFactor * 0.72;
-        dirtyParts.push(part);
-      } else if (!part.hidden) {
-        part.hidden = true;
-        dirtyParts.push(part);
+
+        bodyPart.visible = true;
+        trimPart.visible = true;
+        headPart.visible = true;
+        tailPart.visible = true;
+
+        writeYawMatrix(bodyPart.matrix, renderX, Y_BUS, renderZ, bus.headingRad, scale);
+        trimPart.matrix.set(bodyPart.matrix);
+        headPart.matrix.set(bodyPart.matrix);
+        tailPart.matrix.set(bodyPart.matrix);
+
+        bodyPart.material.color = baseColor;
+        bodyPart.material.emissiveColor = baseColor;
+        bodyPart.material.emission = isSelected ? 0.52 : 0.08 + nightFactor * 0.28;
+        headPart.material.emission = (isSelected ? 2.4 : 0.5) + nightFactor * 1.9;
+        tailPart.material.emission = (isSelected ? 2.0 : 0.45) + nightFactor * 1.5;
+
+        dirtyParts.push(bodyPart, trimPart, headPart, tailPart);
+      } else if (bodyPart.visible !== false) {
+        bodyPart.visible = false;
+        trimPart.visible = false;
+        headPart.visible = false;
+        tailPart.visible = false;
+        dirtyParts.push(bodyPart, trimPart, headPart, tailPart);
       }
     }
 
@@ -675,24 +940,42 @@ export class SaigonRadarScene {
       this.cameraRig.setFollowTarget(followBus.x, followBus.z);
     }
 
-    // Metro trains
     const trainCount = this.layers.metro ? Math.min(MAX_METRO_SLOTS, this.activeTrains.length) : 0;
     for (let i = 0; i < MAX_METRO_SLOTS; i++) {
-      const part = this.metroPool[i];
+      const bodyPart = this.metroBodyPool[i];
+      const trimPart = this.metroTrimPool[i];
+      const headPart = this.metroHeadlightPool[i];
+      const tailPart = this.metroTaillightPool[i];
+
       if (i < trainCount) {
         const train = this.activeTrains[i];
         const isSelected = train.id === this.selectedMetroId;
-        part.hidden = false;
-        writeYawMatrix(part.matrix, train.x, Y_METRO_TRAIN, train.z, train.headingRad, isSelected ? 1.25 : 1.0);
-        part.material.emission = (isSelected ? 1.5 : 0.45) + nightFactor * 0.6;
-        dirtyParts.push(part);
-      } else if (!part.hidden) {
-        part.hidden = true;
-        dirtyParts.push(part);
+        const scale = isSelected ? 1.18 : 1.0;
+
+        bodyPart.visible = true;
+        trimPart.visible = true;
+        headPart.visible = true;
+        tailPart.visible = true;
+
+        writeYawMatrix(bodyPart.matrix, train.x, Y_METRO_TRAIN, train.z, train.headingRad, scale);
+        trimPart.matrix.set(bodyPart.matrix);
+        headPart.matrix.set(bodyPart.matrix);
+        tailPart.matrix.set(bodyPart.matrix);
+
+        bodyPart.material.emission = (isSelected ? 0.55 : 0.14) + nightFactor * 0.25;
+        headPart.material.emission = (isSelected ? 2.4 : 0.85) + nightFactor * 1.8;
+        tailPart.material.emission = (isSelected ? 2.0 : 0.65) + nightFactor * 1.5;
+
+        dirtyParts.push(bodyPart, trimPart, headPart, tailPart);
+      } else if (bodyPart.visible !== false) {
+        bodyPart.visible = false;
+        trimPart.visible = false;
+        headPart.visible = false;
+        tailPart.visible = false;
+        dirtyParts.push(bodyPart, trimPart, headPart, tailPart);
       }
     }
 
-    // TomTom traffic flow segments (when configured)
     let trafficSlot = 0;
     if (this.layers.traffic && this.trafficSegments.length > 0) {
       for (const seg of this.trafficSegments) {
@@ -704,7 +987,7 @@ export class SaigonRadarScene {
         const bz = seg.xz[Math.min(seg.xz.length - 1, midIdx + 3)];
         if (trafficSlot >= MAX_TRAFFIC_SLOTS) break;
         const part = this.trafficPool[trafficSlot++];
-        part.hidden = false;
+        part.visible = true;
         writeRibbonSegmentMatrix(part.matrix, ax, az, bx, bz, Y_TRAFFIC, 1.8);
         const color: [number, number, number] =
           seg.ratio >= 0.7 ? [0.18, 0.76, 0.42] : seg.ratio >= 0.42 ? [0.92, 0.62, 0.16] : [0.88, 0.24, 0.22];
@@ -716,8 +999,8 @@ export class SaigonRadarScene {
     }
     for (let i = trafficSlot; i < MAX_TRAFFIC_SLOTS; i++) {
       const part = this.trafficPool[i];
-      if (!part.hidden) {
-        part.hidden = true;
+      if (part.visible !== false) {
+        part.visible = false;
         dirtyParts.push(part);
       }
     }
@@ -744,28 +1027,49 @@ export class SaigonRadarScene {
   }
 }
 
-function mergeGeometries(parts: Array<{ positions: Float32Array; normals: Float32Array; indices: Uint32Array }>) {
+function mergeGeometries(
+  parts: Array<{
+    positions: Float32Array;
+    normals: Float32Array;
+    uvs?: Float32Array;
+    tangents?: Float32Array;
+    indices: Uint32Array;
+  }>,
+) {
   let posLen = 0;
   let idxLen = 0;
+  let uvLen = 0;
+  let tangentLen = 0;
   for (const part of parts) {
     posLen += part.positions.length;
     idxLen += part.indices.length;
+    uvLen += part.uvs?.length ?? (part.positions.length / 3) * 2;
+    tangentLen += part.tangents?.length ?? (part.positions.length / 3) * 4;
   }
   const positions = new Float32Array(posLen);
   const normals = new Float32Array(posLen);
+  const uvs = new Float32Array(uvLen);
+  const tangents = new Float32Array(tangentLen);
   const indices = new Uint32Array(idxLen);
   let posOffset = 0;
+  let uvOffset = 0;
+  let tangentOffset = 0;
   let idxOffset = 0;
   let vertexBase = 0;
   for (const part of parts) {
     positions.set(part.positions, posOffset);
     normals.set(part.normals, posOffset);
+    if (part.uvs) uvs.set(part.uvs, uvOffset);
+    if (part.tangents) tangents.set(part.tangents, tangentOffset);
     for (let i = 0; i < part.indices.length; i++) {
       indices[idxOffset + i] = part.indices[i] + vertexBase;
     }
+    const vertCount = part.positions.length / 3;
     posOffset += part.positions.length;
+    uvOffset += vertCount * 2;
+    tangentOffset += vertCount * 4;
     idxOffset += part.indices.length;
-    vertexBase += part.positions.length / 3;
+    vertexBase += vertCount;
   }
-  return { positions, normals, indices };
+  return { positions, normals, uvs, tangents, indices };
 }

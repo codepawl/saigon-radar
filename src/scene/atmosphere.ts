@@ -10,10 +10,13 @@ export interface SaigonAtmosphereSnapshot {
   environment: Record<string, unknown>;
   effects: Record<string, unknown>;
   groundColor: [number, number, number];
+  parkColor: [number, number, number];
   waterColor: [number, number, number];
   buildingColor: [number, number, number];
+  roofColor: [number, number, number];
   roadColor: [number, number, number];
   roadEmission: number;
+  buildingWindowEmission: number;
   clearColor: [number, number, number];
 }
 
@@ -30,8 +33,10 @@ interface SolarKeyframe {
   fogColor: [number, number, number];
   fogDensity: number;
   groundColor: [number, number, number];
+  parkColor: [number, number, number];
   waterColor: [number, number, number];
   buildingColor: [number, number, number];
+  roofColor: [number, number, number];
   roadColor: [number, number, number];
   daylight: number;
 }
@@ -49,10 +54,12 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     skyBottom: [0.08, 0.09, 0.14],
     fogColor: [0.07, 0.075, 0.105],
     fogDensity: 0.00052,
-    groundColor: [0.075, 0.08, 0.10],
+    groundColor: [0.08, 0.085, 0.105],
+    parkColor: [0.06, 0.12, 0.08],
     waterColor: [0.03, 0.08, 0.16],
-    buildingColor: [0.16, 0.17, 0.22],
-    roadColor: [0.14, 0.15, 0.19],
+    buildingColor: [0.17, 0.18, 0.24],
+    roofColor: [0.14, 0.15, 0.20],
+    roadColor: [0.18, 0.19, 0.23],
     daylight: 0.0,
   },
   {
@@ -67,10 +74,12 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     skyBottom: [0.82, 0.66, 0.58],
     fogColor: [0.64, 0.58, 0.58],
     fogDensity: 0.00034,
-    groundColor: [0.58, 0.56, 0.55],
+    groundColor: [0.62, 0.60, 0.58],
+    parkColor: [0.36, 0.54, 0.34],
     waterColor: [0.22, 0.38, 0.54],
-    buildingColor: [0.78, 0.76, 0.74],
-    roadColor: [0.42, 0.43, 0.46],
+    buildingColor: [0.82, 0.78, 0.76],
+    roofColor: [0.76, 0.72, 0.70],
+    roadColor: [0.48, 0.48, 0.50],
     daylight: 0.45,
   },
   {
@@ -81,14 +90,16 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     keyIntensity: 2.05,
     fillIntensity: 0.68,
     ambientIntensity: 0.96,
-    skyTop: [0.76, 0.85, 0.96],
+    skyTop: [0.74, 0.84, 0.96],
     skyBottom: [0.95, 0.96, 0.97],
     fogColor: [0.91, 0.93, 0.95],
-    fogDensity: 0.00018,
-    groundColor: [0.83, 0.85, 0.87],
-    waterColor: [0.30, 0.54, 0.74],
-    buildingColor: [0.97, 0.97, 0.98],
-    roadColor: [0.64, 0.67, 0.72],
+    fogDensity: 0.00016,
+    groundColor: [0.83, 0.84, 0.85],
+    parkColor: [0.44, 0.68, 0.42],
+    waterColor: [0.24, 0.48, 0.66],
+    buildingColor: [0.96, 0.96, 0.97],
+    roofColor: [0.92, 0.92, 0.93],
+    roadColor: [0.74, 0.76, 0.78],
     daylight: 0.95,
   },
   {
@@ -99,14 +110,16 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     keyIntensity: 2.2,
     fillIntensity: 0.74,
     ambientIntensity: 1.02,
-    skyTop: [0.74, 0.84, 0.96],
+    skyTop: [0.72, 0.83, 0.96],
     skyBottom: [0.96, 0.96, 0.97],
-    fogColor: [0.93, 0.94, 0.96],
-    fogDensity: 0.00016,
-    groundColor: [0.83, 0.85, 0.87],
-    waterColor: [0.30, 0.54, 0.74],
+    fogColor: [0.92, 0.94, 0.96],
+    fogDensity: 0.00015,
+    groundColor: [0.84, 0.85, 0.86],
+    parkColor: [0.44, 0.70, 0.42],
+    waterColor: [0.22, 0.48, 0.68],
     buildingColor: [0.97, 0.97, 0.98],
-    roadColor: [0.64, 0.67, 0.72],
+    roofColor: [0.93, 0.93, 0.94],
+    roadColor: [0.76, 0.77, 0.80],
     daylight: 1.0,
   },
   {
@@ -122,9 +135,11 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     fogColor: [0.58, 0.48, 0.52],
     fogDensity: 0.00024,
     groundColor: [0.64, 0.60, 0.58],
+    parkColor: [0.34, 0.52, 0.32],
     waterColor: [0.18, 0.34, 0.52],
     buildingColor: [0.88, 0.82, 0.78],
-    roadColor: [0.46, 0.45, 0.48],
+    roofColor: [0.82, 0.76, 0.72],
+    roadColor: [0.52, 0.50, 0.52],
     daylight: 0.58,
   },
   {
@@ -140,9 +155,11 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     fogColor: [0.08, 0.085, 0.12],
     fogDensity: 0.00046,
     groundColor: [0.085, 0.09, 0.115],
+    parkColor: [0.07, 0.14, 0.09],
     waterColor: [0.03, 0.08, 0.16],
     buildingColor: [0.18, 0.19, 0.24],
-    roadColor: [0.14, 0.15, 0.19],
+    roofColor: [0.15, 0.16, 0.21],
+    roadColor: [0.18, 0.19, 0.23],
     daylight: 0.05,
   },
   {
@@ -157,10 +174,12 @@ const KEYFRAMES: readonly SolarKeyframe[] = [
     skyBottom: [0.08, 0.09, 0.14],
     fogColor: [0.07, 0.075, 0.105],
     fogDensity: 0.00052,
-    groundColor: [0.075, 0.08, 0.10],
+    groundColor: [0.08, 0.085, 0.105],
+    parkColor: [0.06, 0.12, 0.08],
     waterColor: [0.03, 0.08, 0.16],
-    buildingColor: [0.16, 0.17, 0.22],
-    roadColor: [0.14, 0.15, 0.19],
+    buildingColor: [0.17, 0.18, 0.24],
+    roofColor: [0.14, 0.15, 0.20],
+    roadColor: [0.18, 0.19, 0.23],
     daylight: 0.0,
   },
 ];
@@ -278,10 +297,13 @@ export function resolveSaigonAtmosphere(rawHour: number): SaigonAtmosphereSnapsh
       saturation: 1.02 + nightFactor * 0.08,
     },
     groundColor: lerp3(previous.groundColor, next.groundColor, t),
+    parkColor: lerp3(previous.parkColor, next.parkColor, t),
     waterColor: lerp3(previous.waterColor, next.waterColor, t),
     buildingColor: lerp3(previous.buildingColor, next.buildingColor, t),
+    roofColor: lerp3(previous.roofColor, next.roofColor, t),
     roadColor: lerp3(previous.roadColor, next.roadColor, t),
-    roadEmission: nightFactor * 0.22,
+    roadEmission: nightFactor * 0.48,
+    buildingWindowEmission: nightFactor * 1.15,
     clearColor: fogColor,
   };
 }

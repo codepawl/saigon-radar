@@ -311,13 +311,16 @@ async function bootstrap(): Promise<void> {
     if (!match) return;
     closeSearch();
     if (match.kind === 'bus') {
+      syncPresetButtons(null);
       scene.selectBusByPlate(match.bus.plate, true);
     } else if (match.kind === 'route') {
+      syncPresetButtons(null);
       scene.selectBusByPlate(null);
       scene.setSelectedRoute(match.route.routeId, true);
       currentSelection = { kind: 'route', route: match.route };
       renderInspector(inspector, currentSelection, false);
     } else {
+      syncPresetButtons(null);
       scene.selectBusByPlate(null);
       scene.cameraRig.flyToPoint(match.stop.x, match.stop.z, 38);
     }

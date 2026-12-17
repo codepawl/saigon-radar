@@ -1,5 +1,7 @@
 import { box, cylinder } from '@codepawlhq/crucible';
 import { latLngToWorld } from '../shared/geo.js';
+import { extrudeBuildingsSplitGeometry } from './geometry-builders.js';
+import type { BuildingTextureSet } from './textures.js';
 
 export interface ScenePart {
   name: string;
@@ -11,10 +13,14 @@ export interface ScenePart {
     roughness: number;
     emission: number;
     emissiveColor?: [number, number, number];
+    map?: BuildingTextureSet['map'];
+    emissiveMap?: BuildingTextureSet['emissiveMap'];
+    normalMap?: BuildingTextureSet['normalMap'];
+    normalScale?: [number, number];
   };
   castShadow?: boolean;
   receiveShadow?: boolean;
-  hidden?: boolean;
+  visible?: boolean;
 }
 
 export interface LandmarkTag {
@@ -41,7 +47,6 @@ function makeTransformMatrix(
   const cz = Math.cos(tiltZRad);
   const szTilt = Math.sin(tiltZRad);
 
-  // R = Ry(yaw) * Rz(tiltZ) * S(sx, sy, sz)
   return new Float32Array([
     cy * cz * sx,
     szTilt * sx,
@@ -62,7 +67,37 @@ function makeTransformMatrix(
   ]);
 }
 
-export function createSaigonLandmarks(): { parts: ScenePart[]; tagged: LandmarkTag[] } {
+function makeCableMatrix(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  thickness: number,
+): Float32Array {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const len = Math.max(0.1, Math.hypot(dx, dy, dz));
+  const yawRad = Math.atan2(-dz, dx);
+  const horiz = Math.hypot(dx, dz);
+  const pitchRad = Math.atan2(dy, horiz);
+  return makeTransformMatrix((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5, len, thickness, thickness, yawRad, pitchRad);
+}
+
+export const HERO_LANDMARK_EXCLUSIONS: ReadonlyArray<{ x: number; z: number; radius: number }> = [
+  { ...latLngToWorld(10.7949, 106.7219), radius: 5.5 }, // Landmark 81
+  { ...latLngToWorld(10.7716, 106.7044), radius: 4.0 }, // Bitexco
+  { ...latLngToWorld(10.7725, 106.6980), radius: 5.5 }, // Cho Ben Thanh
+  { ...latLngToWorld(10.7798, 106.6990), radius: 4.5 }, // Nha tho Duc Ba
+  { ...latLngToWorld(10.7758, 106.7059), radius: 3.8 }, // Vietcombank Tower
+  { ...latLngToWorld(10.7810, 106.7064), radius: 4.2 }, // Marina Central Tower
+  { ...latLngToWorld(10.7731, 106.7008), radius: 4.5 }, // Saigon Centre
+  { ...latLngToWorld(10.7766, 106.7010), radius: 4.2 }, // UBND TP.HCM
+];
+
+export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { parts: ScenePart[]; tagged: LandmarkTag[] } {
   const unitBox = box();
   const unitCyl = cylinder();
   const parts: ScenePart[] = [];
@@ -79,6 +114,8 @@ export function createSaigonLandmarks(): { parts: ScenePart[]; tagged: LandmarkT
       nightColor?: [number, number, number];
       nightEmission?: number;
       nightEmissiveColor?: [number, number, number];
+      castShadow?: boolean;
+      useFacade?: boolean;
     } = {},
   ): void {
     const part: ScenePart = {
@@ -91,9 +128,18 @@ export function createSaigonLandmarks(): { parts: ScenePart[]; tagged: LandmarkT
         roughness: options.roughness ?? 0.35,
         emission: 0,
         emissiveColor: options.nightEmissiveColor ?? dayColor,
+        ...(options.useFacade && facadeTextures
+          ? {
+              map: facadeTextures.map,
+              emissiveMap: facadeTextures.emissiveMap,
+              normalMap: facadeTextures.normalMap,
+              normalScale: [0.7, 0.7] as [number, number],
+            }
+          : {}),
       },
-      castShadow: true,
+      castShadow: options.castShadow ?? true,
       receiveShadow: true,
+      visible: true,
     };
     parts.push(part);
     tagged.push({
@@ -106,83 +152,139 @@ export function createSaigonLandmarks(): { parts: ScenePart[]; tagged: LandmarkT
     });
   }
 
-  // 1. Landmark 81 (461.2m -> ~46 world units tall, bundled 5x5 stepped tubes)
+  function addFacadeTower(
+    name: string,
+    cx: number,
+    cz: number,
+    widthX: number,
+    height: number,
+    depthZ: number,
+    yawRad: number,
+    dayColor: [number, number, number],
+  ): void {
+    const hx = widthX * 0.5;
+    const hz = depthZ * 0.5;
+    const cos = Math.cos(yawRad);
+    const sin = Math.sin(yawRad);
+    const corners: Array<[number, number]> = [
+      [-hx, -hz],
+      [hx, -hz],
+      [hx, hz],
+      [-hx, hz],
+    ];
+    const xz: number[] = [];
+    for (const [lx, lz] of corners) {
+      xz.push(cx + lx * cos - lz * sin, cz + lx * sin + lz * cos);
+    }
+    const split = extrudeBuildingsSplitGeometry([{ xz, height, baseY: 0, kind: 2 }]);
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    addPart(`${name}-walls`, split.walls, identity, dayColor, {
+      metallic: 0.42,
+      roughness: 0.24,
+      nightColor: [0.24, 0.30, 0.40],
+      nightEmission: 1.05,
+      nightEmissiveColor: [1.0, 0.96, 0.88],
+      useFacade: true,
+    });
+    addPart(`${name}-roof`, split.roofs, new Float32Array(identity), dayColor, {
+      metallic: 0.2,
+      roughness: 0.55,
+      nightColor: [0.16, 0.19, 0.25],
+      nightEmission: 0.0,
+    });
+  }
+
+  // 1. Landmark 81 (461.2m -> 46.1 units, full 5x5 bundled bamboo-cluster silhouette with textured glass windows)
   const l81 = latLngToWorld(10.7949, 106.7219);
   const tubes: Array<[number, number, number]> = [
-    [0, 0, 40.0],
-    [1.1, 0, 32.5],
-    [-1.1, 0, 34.0],
-    [0, 1.1, 30.0],
-    [0, -1.1, 28.0],
-    [1.1, 1.1, 22.0],
-    [-1.1, 1.1, 24.5],
-    [1.1, -1.1, 20.5],
-    [-1.1, -1.1, 18.0],
-    [2.1, 0, 14.0],
-    [-2.1, 0, 15.5],
-    [0, 2.1, 13.0],
-    [0, -2.1, 11.5],
+    [0, 0, 39.8],
+    [1.05, 0, 34.5],
+    [-1.05, 0, 35.8],
+    [0, 1.05, 32.0],
+    [0, -1.05, 29.5],
+    [1.05, 1.05, 24.5],
+    [-1.05, 1.05, 26.8],
+    [1.05, -1.05, 22.8],
+    [-1.05, -1.05, 21.0],
+    [2.1, 0, 17.5],
+    [-2.1, 0, 18.8],
+    [0, 2.1, 16.0],
+    [0, -2.1, 14.5],
+    [2.1, 1.05, 12.2],
+    [-2.1, 1.05, 13.0],
+    [2.1, -1.05, 11.4],
+    [-2.1, -1.05, 10.6],
   ];
   tubes.forEach(([ox, oz, height], index) => {
-    const isTopCore = index < 4;
-    addPart(
+    addFacadeTower(
       `landmark81-tube-${index}`,
-      unitBox,
-      makeTransformMatrix(l81.x + ox, height * 0.5, l81.z + oz, 1.08, height, 1.08, 0.35),
-      [0.84, 0.88, 0.94],
-      {
-        metallic: 0.45,
-        roughness: 0.22,
-        nightColor: [0.35, 0.42, 0.56],
-        nightEmission: isTopCore ? 0.55 : 0.22,
-        nightEmissiveColor: isTopCore ? [0.85, 0.92, 1.0] : [0.45, 0.65, 0.95],
-      },
+      l81.x + ox,
+      l81.z + oz,
+      1.04,
+      height,
+      1.04,
+      0.35,
+      [0.80, 0.88, 0.96],
     );
   });
   addPart(
-    'landmark81-spire',
+    'landmark81-crown-beacon',
     unitCyl,
-    makeTransformMatrix(l81.x, 43.2, l81.z, 0.22, 6.4, 0.22),
+    makeTransformMatrix(l81.x, 43.0, l81.z, 0.22, 6.4, 0.22),
     [0.95, 0.96, 0.98],
     {
-      metallic: 0.6,
-      roughness: 0.2,
-      nightEmission: 2.2,
+      metallic: 0.65,
+      roughness: 0.18,
+      nightEmission: 2.3,
       nightEmissiveColor: [1.0, 0.72, 0.36],
     },
   );
 
-  // 2. Bitexco Financial Tower (262m -> 26.2 world units tall + iconic helipad at 19.1 units)
+  // 2. Bitexco Financial Tower (262m -> 26.2 units, tapered lotus + helipad + strut)
   const bitexco = latLngToWorld(10.7716, 106.7044);
-  addPart(
-    'bitexco-shaft',
-    unitCyl,
-    makeTransformMatrix(bitexco.x, 13.1, bitexco.z, 2.3, 26.2, 1.65, 0.6),
-    [0.72, 0.80, 0.88],
-    {
-      metallic: 0.5,
-      roughness: 0.2,
-      nightColor: [0.24, 0.32, 0.45],
-      nightEmission: 0.14,
-      nightEmissiveColor: [0.55, 0.78, 1.0],
-    },
-  );
+  const bitexcoTiers: Array<[number, number, number, number]> = [
+    [5.0, 2.5, 1.85, 10.0],
+    [13.5, 2.25, 1.65, 9.0],
+    [21.5, 1.95, 1.45, 8.6],
+  ];
+  bitexcoTiers.forEach(([cy, sx, sz, height], tierIndex) => {
+    addPart(
+      `bitexco-tier-${tierIndex}`,
+      unitCyl,
+      makeTransformMatrix(bitexco.x, cy, bitexco.z, sx, height, sz, 0.62),
+      [0.64, 0.76, 0.88],
+      {
+        metallic: 0.62,
+        roughness: 0.16,
+        nightColor: [0.16, 0.22, 0.32],
+        nightEmission: 0.05,
+        nightEmissiveColor: [0.45, 0.65, 0.9],
+      },
+    );
+  });
   addPart(
     'bitexco-helipad',
     unitCyl,
-    makeTransformMatrix(bitexco.x + 1.6, 19.1, bitexco.z + 0.9, 1.65, 0.32, 1.65),
-    [0.9, 0.92, 0.94],
+    makeTransformMatrix(bitexco.x + 1.8, 19.1, bitexco.z + 1.0, 1.75, 0.30, 1.75),
+    [0.92, 0.93, 0.95],
     {
-      metallic: 0.4,
-      roughness: 0.3,
-      nightEmission: 1.35,
-      nightEmissiveColor: [1.0, 0.68, 0.28],
+      metallic: 0.45,
+      roughness: 0.28,
+      nightEmission: 1.45,
+      nightEmissiveColor: [1.0, 0.70, 0.30],
     },
   );
+  addPart(
+    'bitexco-helipad-strut',
+    unitBox,
+    makeCableMatrix(bitexco.x + 0.6, 16.4, bitexco.z + 0.3, bitexco.x + 2.2, 19.0, bitexco.z + 1.2, 0.22),
+    [0.82, 0.84, 0.88],
+    { metallic: 0.6, roughness: 0.3 },
+  );
 
-  // 3. Cau Ba Son (Thu Thiem 2 cable-stayed bridge across Saigon River)
-  const basonStart = latLngToWorld(10.7801, 106.7056);
-  const basonEnd = latLngToWorld(10.7827, 106.7128);
+  // 3. Cau Ba Son (Thu Thiem 2 cable-stayed bridge with leaning pylon + stay cables + piers)
+  const basonStart = latLngToWorld(10.7798, 106.7052);
+  const basonEnd = latLngToWorld(10.7829, 106.7134);
   const bridgeCenterX = (basonStart.x + basonEnd.x) * 0.5;
   const bridgeCenterZ = (basonStart.z + basonEnd.z) * 0.5;
   const bridgeDx = basonEnd.x - basonStart.x;
@@ -193,97 +295,204 @@ export function createSaigonLandmarks(): { parts: ScenePart[]; tagged: LandmarkT
   addPart(
     'bason-deck',
     unitBox,
-    makeTransformMatrix(bridgeCenterX, 1.45, bridgeCenterZ, bridgeLen, 0.36, 1.9, bridgeYaw),
-    [0.88, 0.89, 0.91],
+    makeTransformMatrix(bridgeCenterX, 1.38, bridgeCenterZ, bridgeLen, 0.34, 2.0, bridgeYaw),
+    [0.82, 0.84, 0.87],
     {
       metallic: 0.15,
-      roughness: 0.55,
-      nightColor: [0.25, 0.28, 0.34],
+      roughness: 0.6,
+      nightColor: [0.22, 0.25, 0.32],
       nightEmission: 0.25,
       nightEmissiveColor: [0.95, 0.82, 0.56],
     },
   );
   const pylon = latLngToWorld(10.7815, 106.7094);
+  const pylonTopX = pylon.x + Math.cos(bridgeYaw) * 2.1;
+  const pylonTopZ = pylon.z - Math.sin(bridgeYaw) * 2.1;
   addPart(
-    'bason-pylon',
+    'bason-pylon-main',
     unitBox,
-    makeTransformMatrix(pylon.x, 6.8, pylon.z, 0.85, 11.4, 1.4, bridgeYaw, -0.22),
+    makeTransformMatrix(pylon.x, 6.6, pylon.z, 0.88, 11.4, 1.45, bridgeYaw, -0.22),
     [0.96, 0.96, 0.97],
     {
       metallic: 0.2,
-      roughness: 0.35,
+      roughness: 0.32,
       nightColor: [0.85, 0.88, 0.94],
-      nightEmission: 1.15,
-      nightEmissiveColor: [0.98, 0.72, 0.35],
+      nightEmission: 1.1,
+      nightEmissiveColor: [0.98, 0.74, 0.38],
     },
   );
+  for (const frac of [0.18, 0.42, 0.68, 0.88]) {
+    const px = basonStart.x + bridgeDx * frac;
+    const pz = basonStart.z + bridgeDz * frac;
+    addPart(
+      `bason-pier-${frac}`,
+      unitBox,
+      makeTransformMatrix(px, 0.65, pz, 0.7, 1.3, 1.5, bridgeYaw),
+      [0.78, 0.79, 0.82],
+      { metallic: 0.05, roughness: 0.85, castShadow: false },
+    );
+  }
+  for (const frac of [0.14, 0.22, 0.30, 0.38, 0.60, 0.70, 0.80, 0.90]) {
+    const anchorX = basonStart.x + bridgeDx * frac;
+    const anchorZ = basonStart.z + bridgeDz * frac;
+    addPart(
+      `bason-cable-${frac}`,
+      unitBox,
+      makeCableMatrix(pylonTopX, 11.5, pylonTopZ, anchorX, 1.52, anchorZ, 0.07),
+      [0.92, 0.94, 0.96],
+      {
+        metallic: 0.4,
+        roughness: 0.3,
+        nightEmission: 0.75,
+        nightEmissiveColor: [0.95, 0.78, 0.48],
+        castShadow: false,
+      },
+    );
+  }
 
-  // 4. Cho Ben Thanh (Market hall + signature clock tower)
+  // 4. Cau Thu Thiem 1 & Cau Sai Gon river bridges
+  const bridges: Array<{ id: string; start: [number, number]; end: [number, number]; width: number; height: number }> = [
+    { id: 'thuthiem1', start: [10.7897, 106.7160], end: [10.7852, 106.7222], width: 2.2, height: 1.35 },
+    { id: 'saigon-bridge', start: [10.7998, 106.7242], end: [10.8004, 106.7318], width: 2.6, height: 1.4 },
+  ];
+  for (const bridge of bridges) {
+    const startW = latLngToWorld(bridge.start[0], bridge.start[1]);
+    const endW = latLngToWorld(bridge.end[0], bridge.end[1]);
+    const dx = endW.x - startW.x;
+    const dz = endW.z - startW.z;
+    const len = Math.hypot(dx, dz);
+    const yaw = Math.atan2(-dz, dx);
+    addPart(
+      `bridge-${bridge.id}`,
+      unitBox,
+      makeTransformMatrix((startW.x + endW.x) * 0.5, bridge.height, (startW.z + endW.z) * 0.5, len, 0.32, bridge.width, yaw),
+      [0.78, 0.80, 0.84],
+      {
+        metallic: 0.05,
+        roughness: 0.75,
+        nightColor: [0.22, 0.24, 0.30],
+        nightEmission: 0.28,
+        nightEmissiveColor: [0.92, 0.76, 0.45],
+      },
+    );
+    for (const frac of [0.25, 0.5, 0.75]) {
+      addPart(
+        `bridge-${bridge.id}-pier-${frac}`,
+        unitBox,
+        makeTransformMatrix(startW.x + dx * frac, bridge.height * 0.5, startW.z + dz * frac, 0.8, bridge.height, bridge.width * 0.85, yaw),
+        [0.70, 0.72, 0.75],
+        { castShadow: false },
+      );
+    }
+  }
+
+  // 5. Cho Ben Thanh (colonial cream base + terracotta roof + clock tower)
   const benthanh = latLngToWorld(10.7725, 106.6980);
   addPart(
     'benthanh-hall',
     unitBox,
-    makeTransformMatrix(benthanh.x, 1.1, benthanh.z, 8.2, 2.2, 6.8, -0.25),
-    [0.91, 0.83, 0.64],
+    makeTransformMatrix(benthanh.x, 0.85, benthanh.z, 8.2, 1.7, 6.8, -0.25),
+    [0.93, 0.86, 0.68],
     {
-      metallic: 0.05,
-      roughness: 0.75,
-      nightColor: [0.46, 0.38, 0.26],
-      nightEmission: 0.32,
+      metallic: 0.04,
+      roughness: 0.78,
+      nightColor: [0.48, 0.40, 0.28],
+      nightEmission: 0.28,
       nightEmissiveColor: [1.0, 0.84, 0.52],
     },
   );
   addPart(
+    'benthanh-terracotta-roof',
+    unitBox,
+    makeTransformMatrix(benthanh.x, 1.88, benthanh.z, 8.0, 0.42, 6.6, -0.25),
+    [0.74, 0.35, 0.26],
+    { roughness: 0.82, nightColor: [0.42, 0.20, 0.16] },
+  );
+  addPart(
     'benthanh-tower',
     unitBox,
-    makeTransformMatrix(benthanh.x + 2.8, 2.6, benthanh.z + 2.0, 1.35, 4.4, 1.35, -0.25),
-    [0.94, 0.86, 0.68],
+    makeTransformMatrix(benthanh.x + 2.8, 2.3, benthanh.z + 2.0, 1.35, 3.8, 1.35, -0.25),
+    [0.95, 0.88, 0.70],
     {
-      metallic: 0.05,
       roughness: 0.7,
-      nightEmission: 0.75,
+      nightEmission: 0.78,
       nightEmissiveColor: [1.0, 0.86, 0.55],
     },
   );
+  addPart(
+    'benthanh-cupola',
+    unitCyl,
+    makeTransformMatrix(benthanh.x + 2.8, 4.45, benthanh.z + 2.0, 0.75, 0.55, 0.75),
+    [0.74, 0.35, 0.26],
+    { roughness: 0.7, nightEmission: 0.65, nightEmissiveColor: [1.0, 0.8, 0.46] },
+  );
 
-  // 5. Nha tho Duc Ba (Notre-Dame Cathedral twin brick spires)
+  // 6. Nha tho Duc Ba (brick nave + transept + twin bell towers + spires)
   const ducba = latLngToWorld(10.7798, 106.6990);
   addPart(
     'ducba-nave',
     unitBox,
-    makeTransformMatrix(ducba.x, 1.4, ducba.z, 4.6, 2.8, 2.8, 0.72),
-    [0.74, 0.38, 0.27],
+    makeTransformMatrix(ducba.x, 1.3, ducba.z, 4.8, 2.6, 2.6, 0.72),
+    [0.74, 0.36, 0.25],
     {
       metallic: 0.04,
       roughness: 0.82,
-      nightColor: [0.45, 0.24, 0.18],
-      nightEmission: 0.22,
-      nightEmissiveColor: [1.0, 0.65, 0.38],
+      nightColor: [0.45, 0.23, 0.17],
+      nightEmission: 0.24,
+      nightEmissiveColor: [1.0, 0.66, 0.38],
     },
+  );
+  addPart(
+    'ducba-transept',
+    unitBox,
+    makeTransformMatrix(ducba.x + 0.4, 1.15, ducba.z + 0.4, 2.4, 2.3, 4.2, 0.72),
+    [0.72, 0.35, 0.24],
+    { roughness: 0.82 },
   );
   addPart(
     'ducba-spire-north',
     unitBox,
-    makeTransformMatrix(ducba.x - 1.1, 3.2, ducba.z - 0.9, 0.85, 5.8, 0.85, 0.72),
-    [0.78, 0.40, 0.29],
-    {
-      metallic: 0.04,
-      roughness: 0.78,
-      nightEmission: 0.4,
-      nightEmissiveColor: [1.0, 0.7, 0.42],
-    },
+    makeTransformMatrix(ducba.x - 1.1, 3.0, ducba.z - 0.9, 0.86, 5.8, 0.86, 0.72),
+    [0.78, 0.39, 0.28],
+    { roughness: 0.76, nightEmission: 0.42, nightEmissiveColor: [1.0, 0.72, 0.42] },
   );
   addPart(
     'ducba-spire-south',
     unitBox,
-    makeTransformMatrix(ducba.x - 0.4, 3.2, ducba.z - 1.6, 0.85, 5.8, 0.85, 0.72),
-    [0.78, 0.40, 0.29],
-    {
-      metallic: 0.04,
-      roughness: 0.78,
-      nightEmission: 0.4,
-      nightEmissiveColor: [1.0, 0.7, 0.42],
-    },
+    makeTransformMatrix(ducba.x - 0.4, 3.0, ducba.z - 1.6, 0.86, 5.8, 0.86, 0.72),
+    [0.78, 0.39, 0.28],
+    { roughness: 0.76, nightEmission: 0.42, nightEmissiveColor: [1.0, 0.72, 0.42] },
+  );
+
+  // 7. Vietcombank Tower (206m -> 20.6 units, with textured lit facade windows)
+  const vcb = latLngToWorld(10.7758, 106.7059);
+  addFacadeTower('vietcombank-podium', vcb.x, vcb.z, 4.2, 4.4, 3.8, 0.2, [0.80, 0.86, 0.92]);
+  addFacadeTower('vietcombank-shaft', vcb.x, vcb.z, 2.8, 20.6, 2.5, 0.2, [0.72, 0.82, 0.92]);
+
+  // 8. Marina Central Tower (Ba Son waterfront 55-floor stepped glass landmark)
+  const marina = latLngToWorld(10.7810, 106.7064);
+  addFacadeTower('marina-podium', marina.x, marina.z, 5.0, 5.2, 4.2, -0.3, [0.78, 0.84, 0.90]);
+  addFacadeTower('marina-tower', marina.x + 0.3, marina.z - 0.2, 3.3, 24.0, 2.9, -0.3, [0.70, 0.82, 0.94]);
+
+  // 9. Saigon Centre / Takashimaya + UBND TP.HCM
+  const sgc = latLngToWorld(10.7731, 106.7008);
+  addFacadeTower('saigon-centre-podium', sgc.x, sgc.z, 5.6, 4.8, 4.0, -0.22, [0.88, 0.90, 0.92]);
+  addFacadeTower('saigon-centre-tower', sgc.x - 0.8, sgc.z, 3.0, 19.6, 2.6, -0.22, [0.74, 0.84, 0.92]);
+
+  const ubnd = latLngToWorld(10.7766, 106.7010);
+  addPart(
+    'ubnd-city-hall',
+    unitBox,
+    makeTransformMatrix(ubnd.x, 0.95, ubnd.z, 6.2, 1.9, 3.2, -0.58),
+    [0.95, 0.89, 0.70],
+    { roughness: 0.72, nightEmission: 0.55, nightEmissiveColor: [1.0, 0.84, 0.50] },
+  );
+  addPart(
+    'ubnd-belfry',
+    unitBox,
+    makeTransformMatrix(ubnd.x, 2.35, ubnd.z, 1.1, 1.8, 1.1, -0.58),
+    [0.97, 0.91, 0.74],
+    { roughness: 0.68, nightEmission: 0.85, nightEmissiveColor: [1.0, 0.86, 0.54] },
   );
 
   return { parts, tagged };

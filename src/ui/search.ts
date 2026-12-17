@@ -24,55 +24,61 @@ export function queryRadarSearch(
   const query = normalizeText(rawQuery);
   if (!query) return [];
 
-  const matches: SearchMatch[] = [];
+  const looksLikePlate = /^\d{2}[a-z]/.test(query);
 
-  // 1. Live bus plates
+  const busMatches: SearchMatch[] = [];
   for (const bus of liveBuses) {
     if (normalizeText(bus.plate).includes(query)) {
-      matches.push({
+      busMatches.push({
         kind: 'bus',
         bus,
         label: `Xe ${bus.plate} (Tuyến ${bus.routeNo})`,
         meta: `${Math.round(bus.speedKmh)} km/h`,
       });
-      if (matches.length >= limit) return matches;
+      if (busMatches.length >= (looksLikePlate ? 7 : 4)) break;
     }
   }
 
-  // 2. Routes (exact routeNo match first, then name)
   const routeExact: RouteData[] = [];
-  const routePartial: RouteData[] = [];
+  const routePrefix: RouteData[] = [];
+  const routeName: RouteData[] = [];
   for (const route of ebmsData.routes) {
     const noNorm = normalizeText(route.routeNo);
     const nameNorm = normalizeText(route.name);
     if (noNorm === query) {
       routeExact.push(route);
-    } else if (noNorm.startsWith(query) || nameNorm.includes(query)) {
-      routePartial.push(route);
+    } else if (noNorm.startsWith(query)) {
+      routePrefix.push(route);
+    } else if (nameNorm.includes(query)) {
+      routeName.push(route);
     }
   }
-  for (const route of [...routeExact, ...routePartial]) {
-    matches.push({
+
+  const routeMatches: SearchMatch[] = [...routeExact, ...routePrefix, ...routeName]
+    .slice(0, looksLikePlate ? 2 : 5)
+    .map(route => ({
       kind: 'route',
       route,
       label: `Tuyến ${route.routeNo}: ${route.name}`,
       meta: `${route.vars.length} chiều`,
-    });
-    if (matches.length >= limit) return matches;
-  }
+    }));
 
-  // 3. Bus stops
+  const stopMatches: SearchMatch[] = [];
   for (const stop of Object.values(ebmsData.stops)) {
     if (normalizeText(stop.name).includes(query) || normalizeText(stop.street).includes(query)) {
-      matches.push({
+      stopMatches.push({
         kind: 'stop',
         stop,
         label: `Trạm ${stop.name}`,
         meta: stop.routes ? `Tuyến ${stop.routes}` : stop.zone,
       });
-      if (matches.length >= limit) return matches;
+      if (stopMatches.length >= 3) break;
     }
   }
 
-  return matches;
+  const ordered = looksLikePlate
+    ? [...busMatches, ...routeMatches, ...stopMatches]
+    : [...routeMatches, ...stopMatches, ...busMatches];
+
+  return ordered.slice(0, limit);
 }

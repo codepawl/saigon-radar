@@ -11,6 +11,7 @@ import {
 } from '../src/shared/geo.js';
 import { computeMetroTrainsAtTime } from '../src/shared/metro.js';
 import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
+import { queryRadarSearch } from '../src/ui/search.js';
 import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
 
 describe('geo projection & polyline sampling', () => {
@@ -204,5 +205,47 @@ describe('Atmosphere and share URL state', () => {
     const sampled = interpolator.sampleAll(t0 + 10000);
     expect(sampled[0].x).toBeGreaterThan(20);
     expect(sampled[0].etaSec).toBe(30);
+  });
+
+  it('ranks exact bus route ahead of license plates containing route digits', () => {
+    const ebms = {
+      routes: [
+        {
+          routeId: 1,
+          routeNo: '01',
+          name: 'Ga Ba Son - Chợ Lớn',
+          vars: [],
+        },
+        {
+          routeId: 152,
+          routeNo: '152',
+          name: 'Trung Sơn - Sân bay',
+          vars: [],
+        },
+      ],
+      stops: {},
+    };
+    const buses = [
+      {
+        plate: '50F01764',
+        routeId: 152,
+        routeNo: '152',
+        varId: 1,
+        x: 0,
+        z: 0,
+        lat: ORIGIN_LAT,
+        lng: ORIGIN_LNG,
+        headingRad: 0,
+        speedKmh: 20,
+        nextStopName: 'Bến Thành',
+        etaSec: 30,
+        dts: '',
+        ageSec: 5,
+      },
+    ];
+    const routeSearch = queryRadarSearch('01', ebms, buses, 10);
+    expect(routeSearch[0].kind).toBe('route');
+    const plateSearch = queryRadarSearch('50F', ebms, buses, 10);
+    expect(plateSearch[0].kind).toBe('bus');
   });
 });

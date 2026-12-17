@@ -3,6 +3,7 @@ declare module '@codepawlhq/crucible' {
     positions: Float32Array;
     normals: Float32Array;
     indices: Uint32Array;
+    colors?: Float32Array;
   }
 
   export function box(): CrucibleGeometryLike;
