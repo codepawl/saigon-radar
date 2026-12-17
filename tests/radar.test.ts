@@ -13,6 +13,7 @@ import { computeMetroTrainsAtTime } from '../src/shared/metro.js';
 import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
 import { queryRadarSearch } from '../src/ui/search.js';
 import { SaigonCameraRig } from '../src/scene/camera-rig.js';
+import { buildRibbonsGeometry, buildRoadNetworkGeometry } from '../src/scene/geometry-builders.js';
 import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
 
 describe('geo projection & polyline sampling', () => {
@@ -323,5 +324,41 @@ describe('Atmosphere and share URL state', () => {
     rig.desired.yaw = 1.2;
     rig.resetNorth();
     expect(rig.desired.yaw).toBe(0);
+  });
+
+  it('builds seamless road network geometry with T-junction snapping, fillets, and mitered acute turns', () => {
+    const network = buildRoadNetworkGeometry(
+      [
+        // Main east-west primary avenue
+        { xz: [-20, 0, 20, 0], width: 1.35, tier: 4 },
+        // North-south crossing street forming a 4-way crossing at (0, 0)
+        { xz: [0, -15, 0, 15], width: 0.98, tier: 3 },
+        // Side street dead-ending 0.6 units south of the main avenue at x=10 -> must snap & split into a T-junction
+        { xz: [10, 0.6, 10, 12], width: 0.76, tier: 2 },
+        // Acute V-turn street
+        { xz: [-18, -12, -10, -12, -16, -8], width: 0.76, tier: 2 },
+      ],
+      0.075,
+    );
+
+    for (const part of [network.curbs, network.asphalt, network.junctions]) {
+      expect(part.positions.length).toBeGreaterThan(0);
+      expect(part.indices.length).toBeGreaterThan(0);
+      const vertexCount = part.positions.length / 3;
+      for (let i = 0; i < part.positions.length; i++) {
+        expect(Number.isFinite(part.positions[i])).toBe(true);
+      }
+      for (let i = 0; i < part.indices.length; i++) {
+        expect(part.indices[i]).toBeLessThan(vertexCount);
+      }
+    }
+    // Both the interior 4-way X-crossing at (0,0) and the snapped T-junction at (10,0) must emit filleted junction pads
+    expect(network.junctions.indices.length).toBeGreaterThanOrEqual(60);
+
+    const ribbon = buildRibbonsGeometry([{ xz: [0, 0, 10, 0, 2, 4], width: 0.82 }], 0.16);
+    expect(ribbon.positions.length).toBeGreaterThan(0);
+    for (let i = 0; i < ribbon.positions.length; i++) {
+      expect(Number.isFinite(ribbon.positions[i])).toBe(true);
+    }
   });
 });

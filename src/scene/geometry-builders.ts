@@ -360,8 +360,369 @@ export function buildTexturedQuadGeometry(halfExtent: number, yElevation: number
   return { positions, normals, uvs, tangents, indices };
 }
 
+interface MeshBufferBuilder {
+  positions: number[];
+  normals: number[];
+  uvs: number[];
+  tangents: number[];
+  indices: number[];
+}
+
+function createMeshBufferBuilder(): MeshBufferBuilder {
+  return { positions: [], normals: [], uvs: [], tangents: [], indices: [] };
+}
+
+function finishMeshBufferBuilder(builder: MeshBufferBuilder): CrucibleGeometry {
+  return {
+    positions: new Float32Array(builder.positions),
+    normals: new Float32Array(builder.normals),
+    uvs: new Float32Array(builder.uvs),
+    tangents: new Float32Array(builder.tangents),
+    indices: new Uint32Array(builder.indices),
+  };
+}
+
+function pushUpwardTriangle(
+  builder: MeshBufferBuilder,
+  x0: number,
+  z0: number,
+  u0: number,
+  v0: number,
+  x1: number,
+  z1: number,
+  u1: number,
+  v1: number,
+  x2: number,
+  z2: number,
+  u2: number,
+  v2: number,
+  yElevation: number,
+): void {
+  const crossY = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+  if (Math.abs(crossY) < 1e-8) return;
+  const base = builder.positions.length / 3;
+  if (crossY > 0) {
+    builder.positions.push(x0, yElevation, z0, x1, yElevation, z1, x2, yElevation, z2);
+    builder.uvs.push(u0, v0, u1, v1, u2, v2);
+  } else {
+    builder.positions.push(x0, yElevation, z0, x2, yElevation, z2, x1, yElevation, z1);
+    builder.uvs.push(u0, v0, u2, v2, u1, v1);
+  }
+  builder.normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+  builder.tangents.push(1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+  builder.indices.push(base, base + 1, base + 2);
+}
+
+function pushUpwardQuad(
+  builder: MeshBufferBuilder,
+  ax: number,
+  az: number,
+  au: number,
+  av: number,
+  bx: number,
+  bz: number,
+  bu: number,
+  bv: number,
+  cx: number,
+  cz: number,
+  cu: number,
+  cv: number,
+  dx: number,
+  dz: number,
+  du: number,
+  dv: number,
+  yElevation: number,
+): void {
+  pushUpwardTriangle(builder, ax, az, au, av, bx, bz, bu, bv, cx, cz, cu, cv, yElevation);
+  pushUpwardTriangle(builder, ax, az, au, av, cx, cz, cu, cv, dx, dz, du, dv, yElevation);
+}
+
+function pushRoundCap(
+  builder: MeshBufferBuilder,
+  centerX: number,
+  centerZ: number,
+  radius: number,
+  startAngle: number,
+  sweepAngle: number,
+  segments: number,
+  yElevation: number,
+  uCenter = 0.30,
+): void {
+  if (radius <= 1e-4 || Math.abs(sweepAngle) <= 1e-4) return;
+  for (let step = 0; step < segments; step++) {
+    const angle0 = startAngle + (sweepAngle * step) / segments;
+    const angle1 = startAngle + (sweepAngle * (step + 1)) / segments;
+    const x1 = centerX + Math.cos(angle0) * radius;
+    const z1 = centerZ + Math.sin(angle0) * radius;
+    const x2 = centerX + Math.cos(angle1) * radius;
+    const z2 = centerZ + Math.sin(angle1) * radius;
+    pushUpwardTriangle(
+      builder,
+      centerX,
+      centerZ,
+      uCenter,
+      0.5,
+      x1,
+      z1,
+      uCenter,
+      0.5,
+      x2,
+      z2,
+      uCenter,
+      0.5,
+      yElevation,
+    );
+  }
+}
+
+function pushSideWall(
+  builder: MeshBufferBuilder,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  topY: number,
+  bottomY: number,
+  normalX: number,
+  normalZ: number,
+): void {
+  const base = builder.positions.length / 3;
+  builder.positions.push(ax, bottomY, az, bx, bottomY, bz, bx, topY, bz, ax, topY, az);
+  builder.normals.push(normalX, 0, normalZ, normalX, 0, normalZ, normalX, 0, normalZ, normalX, 0, normalZ);
+  builder.uvs.push(0, 0, 0, 0, 0, 0, 0, 0);
+  builder.tangents.push(1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
+  builder.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
 /**
- * Builds flat road / river / route ribbons at a fixed Y elevation with continuous UVs.
+ * Appends a smooth mitered/beveled polyline strip into `builder` (zero outer wedge gaps, zero inner overlaps).
+ */
+function appendSmoothPolylineStrip(
+  builder: MeshBufferBuilder,
+  flatXZ: number[],
+  width: number,
+  yElevation: number,
+  thickness: number,
+  uvVScale: number,
+  addRoundCaps: boolean,
+  uLeft = 0,
+  uRight = 1,
+): void {
+  const rawPoints: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i + 1 < flatXZ.length; i += 2) {
+    const px = flatXZ[i];
+    const pz = flatXZ[i + 1];
+    const previous = rawPoints[rawPoints.length - 1];
+    if (!previous || Math.hypot(px - previous.x, pz - previous.z) > 1e-3) {
+      rawPoints.push({ x: px, z: pz });
+    }
+  }
+  const pointCount = rawPoints.length;
+  if (pointCount < 2) return;
+
+  const halfWidth = width * 0.5;
+  const directions: Array<{ dx: number; dz: number; length: number; rightX: number; rightZ: number }> = [];
+  for (let i = 0; i < pointCount - 1; i++) {
+    const dx = rawPoints[i + 1].x - rawPoints[i].x;
+    const dz = rawPoints[i + 1].z - rawPoints[i].z;
+    const length = Math.hypot(dx, dz) || 1;
+    const unitX = dx / length;
+    const unitZ = dz / length;
+    directions.push({
+      dx: unitX,
+      dz: unitZ,
+      length,
+      rightX: -unitZ,
+      rightZ: unitX,
+    });
+  }
+
+  // Per-segment start/end left & right shoulder coordinates
+  const segmentCount = directions.length;
+  const startLeftX = new Float64Array(segmentCount);
+  const startLeftZ = new Float64Array(segmentCount);
+  const startRightX = new Float64Array(segmentCount);
+  const startRightZ = new Float64Array(segmentCount);
+  const endLeftX = new Float64Array(segmentCount);
+  const endLeftZ = new Float64Array(segmentCount);
+  const endRightX = new Float64Array(segmentCount);
+  const endRightZ = new Float64Array(segmentCount);
+
+  for (let i = 0; i < segmentCount; i++) {
+    const startPoint = rawPoints[i];
+    const endPoint = rawPoints[i + 1];
+    const direction = directions[i];
+    const offsetX = direction.rightX * halfWidth;
+    const offsetZ = direction.rightZ * halfWidth;
+    startLeftX[i] = startPoint.x - offsetX;
+    startLeftZ[i] = startPoint.z - offsetZ;
+    startRightX[i] = startPoint.x + offsetX;
+    startRightZ[i] = startPoint.z + offsetZ;
+    endLeftX[i] = endPoint.x - offsetX;
+    endLeftZ[i] = endPoint.z - offsetZ;
+    endRightX[i] = endPoint.x + offsetX;
+    endRightZ[i] = endPoint.z + offsetZ;
+  }
+
+  // Compute clean miter joins on gentle bends and smooth rounded bevel fans on sharp bends
+  const cornerFans: Array<{
+    centerX: number;
+    centerZ: number;
+    fromX: number;
+    fromZ: number;
+    toX: number;
+    toZ: number;
+    radius: number;
+  }> = [];
+
+  for (let i = 1; i < pointCount - 1; i++) {
+    const incoming = directions[i - 1];
+    const outgoing = directions[i];
+    const corner = rawPoints[i];
+    const dotProduct = incoming.dx * outgoing.dx + incoming.dz * outgoing.dz;
+
+    // Average right-normal bisector for miter join
+    const bisectorX = incoming.rightX + outgoing.rightX;
+    const bisectorZ = incoming.rightZ + outgoing.rightZ;
+    const bisectorLen = Math.hypot(bisectorX, bisectorZ);
+
+    if (dotProduct >= 0.15 && bisectorLen > 1e-4) {
+      const unitBisectorX = bisectorX / bisectorLen;
+      const unitBisectorZ = bisectorZ / bisectorLen;
+      const cosineHalf = unitBisectorX * incoming.rightX + unitBisectorZ * incoming.rightZ;
+      const miterRatio = cosineHalf > 0.25 ? Math.min(1.45, 1 / cosineHalf) : 1.45;
+      const miterX = unitBisectorX * halfWidth * miterRatio;
+      const miterZ = unitBisectorZ * halfWidth * miterRatio;
+
+      endLeftX[i - 1] = corner.x - miterX;
+      endLeftZ[i - 1] = corner.z - miterZ;
+      startLeftX[i] = corner.x - miterX;
+      startLeftZ[i] = corner.z - miterZ;
+
+      endRightX[i - 1] = corner.x + miterX;
+      endRightZ[i - 1] = corner.z + miterZ;
+      startRightX[i] = corner.x + miterX;
+      startRightZ[i] = corner.z + miterZ;
+    } else {
+      // Sharp turn or acute V-bend: clamp inner shoulder to corner pivot and round-fan the outer corner
+      const turnCross = incoming.dx * outgoing.dz - incoming.dz * outgoing.dx;
+      const clampedPull = Math.min(halfWidth * 0.45, Math.min(incoming.length, outgoing.length) * 0.35);
+      const innerPivotX = corner.x + (turnCross > 0 ? -incoming.rightX - outgoing.rightX : incoming.rightX + outgoing.rightX) * (clampedPull * 0.35);
+      const innerPivotZ = corner.z + (turnCross > 0 ? -incoming.rightZ - outgoing.rightZ : incoming.rightZ + outgoing.rightZ) * (clampedPull * 0.35);
+
+      if (turnCross > 0) {
+        // Turning toward right (+right normal): right side is inner, left side is outer
+        endRightX[i - 1] = innerPivotX;
+        endRightZ[i - 1] = innerPivotZ;
+        startRightX[i] = innerPivotX;
+        startRightZ[i] = innerPivotZ;
+        cornerFans.push({
+          centerX: corner.x,
+          centerZ: corner.z,
+          fromX: endLeftX[i - 1],
+          fromZ: endLeftZ[i - 1],
+          toX: startLeftX[i],
+          toZ: startLeftZ[i],
+          radius: halfWidth,
+        });
+      } else {
+        // Turning toward left: left side is inner, right side is outer
+        endLeftX[i - 1] = innerPivotX;
+        endLeftZ[i - 1] = innerPivotZ;
+        startLeftX[i] = innerPivotX;
+        startLeftZ[i] = innerPivotZ;
+        cornerFans.push({
+          centerX: corner.x,
+          centerZ: corner.z,
+          fromX: endRightX[i - 1],
+          fromZ: endRightZ[i - 1],
+          toX: startRightX[i],
+          toZ: startRightZ[i],
+          radius: halfWidth,
+        });
+      }
+    }
+  }
+
+  let vCursor = 0;
+  for (let i = 0; i < segmentCount; i++) {
+    const vNext = vCursor + directions[i].length * uvVScale;
+    pushUpwardQuad(
+      builder,
+      startLeftX[i],
+      startLeftZ[i],
+      uLeft,
+      vCursor,
+      startRightX[i],
+      startRightZ[i],
+      uRight,
+      vCursor,
+      endRightX[i],
+      endRightZ[i],
+      uRight,
+      vNext,
+      endLeftX[i],
+      endLeftZ[i],
+      uLeft,
+      vNext,
+      yElevation,
+    );
+
+    if (thickness > 0) {
+      const bottomY = yElevation - thickness;
+      pushSideWall(
+        builder,
+        startLeftX[i],
+        startLeftZ[i],
+        endLeftX[i],
+        endLeftZ[i],
+        yElevation,
+        bottomY,
+        -directions[i].rightX,
+        -directions[i].rightZ,
+      );
+      pushSideWall(
+        builder,
+        endRightX[i],
+        endRightZ[i],
+        startRightX[i],
+        startRightZ[i],
+        yElevation,
+        bottomY,
+        directions[i].rightX,
+        directions[i].rightZ,
+      );
+    }
+    vCursor = vNext;
+  }
+
+  // Emit smooth 4-step outer bevel arcs on sharp bends
+  const uSolid = (uLeft + uRight) * 0.5;
+  for (const fan of cornerFans) {
+    const startAngle = Math.atan2(fan.fromZ - fan.centerZ, fan.fromX - fan.centerX);
+    let endAngle = Math.atan2(fan.toZ - fan.centerZ, fan.toX - fan.centerX);
+    let delta = endAngle - startAngle;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    pushRoundCap(builder, fan.centerX, fan.centerZ, fan.radius, startAngle, delta, 4, yElevation, uSolid);
+  }
+
+  // Optional clean semicircular end caps on flat ribbons
+  if (addRoundCaps && thickness === 0) {
+    const firstDir = directions[0];
+    const startAngle = Math.atan2(-firstDir.rightZ, -firstDir.rightX);
+    const backSweep = -Math.PI;
+    pushRoundCap(builder, rawPoints[0].x, rawPoints[0].z, halfWidth, startAngle, backSweep, 4, yElevation, uSolid);
+
+    const lastDir = directions[segmentCount - 1];
+    const endPoint = rawPoints[pointCount - 1];
+    const endStartAngle = Math.atan2(lastDir.rightZ, lastDir.rightX);
+    pushRoundCap(builder, endPoint.x, endPoint.z, halfWidth, endStartAngle, -Math.PI, 4, yElevation, uSolid);
+  }
+}
+
+/**
+ * Builds smooth mitered/beveled road, river, bridge, or route ribbons at a fixed Y elevation with continuous UVs.
  */
 export function buildRibbonsGeometry(
   polylines: Array<{ xz: number[]; width: number }>,
@@ -369,81 +730,539 @@ export function buildRibbonsGeometry(
   thickness = 0,
   uvVScale = 0.55,
 ): CrucibleGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const tangents: number[] = [];
-  const indices: number[] = [];
-
+  const builder = createMeshBufferBuilder();
   for (const line of polylines) {
-    const count = Math.floor(line.xz.length / 2);
-    if (count < 2) continue;
-    const halfW = line.width * 0.5;
-    let vCursor = 0;
+    appendSmoothPolylineStrip(builder, line.xz, line.width, yElevation, thickness, uvVScale, thickness === 0);
+  }
+  return finishMeshBufferBuilder(builder);
+}
 
-    for (let i = 0; i < count - 1; i++) {
-      const ax = line.xz[i * 2];
-      const az = line.xz[i * 2 + 1];
-      const bx = line.xz[(i + 1) * 2];
-      const bz = line.xz[(i + 1) * 2 + 1];
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len = Math.hypot(dx, dz);
-      if (len < 1e-4) continue;
-      const px = (-dz / len) * halfW;
-      const pz = (dx / len) * halfW;
-      const vNext = vCursor + len * uvVScale;
+export interface RoadPolylineInput {
+  xz: number[];
+  width: number;
+  tier: number;
+}
 
-      const base = positions.length / 3;
-      positions.push(
-        ax - px, yElevation, az - pz,
-        ax + px, yElevation, az + pz,
-        bx + px, yElevation, bz + pz,
-        bx - px, yElevation, bz - pz,
-      );
-      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
-      uvs.push(0, vCursor, 1, vCursor, 1, vNext, 0, vNext);
-      tangents.push(1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      vCursor = vNext;
+export interface RoadNetworkGeometries {
+  curbs: CrucibleGeometry;
+  asphalt: CrucibleGeometry;
+  junctions: CrucibleGeometry;
+}
 
-      if (thickness > 0) {
-        const bottomY = yElevation - thickness;
-        const sideBase = positions.length / 3;
-        const nx1 = -px / halfW;
-        const nz1 = -pz / halfW;
-        positions.push(
-          ax - px, bottomY, az - pz,
-          bx - px, bottomY, bz - pz,
-          bx - px, yElevation, bz - pz,
-          ax - px, yElevation, az - pz,
-        );
-        normals.push(nx1, 0, nz1, nx1, 0, nz1, nx1, 0, nz1, nx1, 0, nz1);
-        uvs.push(0, 0, 0, 0, 0, 0, 0, 0);
-        tangents.push(1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
-        indices.push(sideBase, sideBase + 1, sideBase + 2, sideBase, sideBase + 2, sideBase + 3);
+interface RoadGraphEdge {
+  neighborKey: string;
+  dx: number;
+  dz: number;
+  angle: number;
+  segmentLength: number;
+  halfWidth: number;
+  tier: number;
+  roadIndex: number;
+}
 
-        const side2 = positions.length / 3;
-        positions.push(
-          bx + px, bottomY, bz + pz,
-          ax + px, bottomY, az + pz,
-          ax + px, yElevation, az + pz,
-          bx + px, yElevation, bz + pz,
-        );
-        normals.push(-nx1, 0, -nz1, -nx1, 0, -nz1, -nx1, 0, -nz1, -nx1, 0, -nz1);
-        uvs.push(0, 0, 0, 0, 0, 0, 0, 0);
-        tangents.push(1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1);
-        indices.push(side2, side2 + 1, side2 + 2, side2, side2 + 2, side2 + 3);
+function quantizeRoadNodeKey(px: number, pz: number): string {
+  return `${Math.round(px * 4)},${Math.round(pz * 4)}`;
+}
+
+/**
+ * Builds a seamless 3-layer road network (`curbs` casing beneath, `asphalt` trimmed tiered lanes, and `junctions`
+ * filleted pure-asphalt intersection pads) with automatic T-junction snapping, zero gaps, and zero z-fighting.
+ */
+export function buildRoadNetworkGeometry(
+  roads: RoadPolylineInput[],
+  baseElevationY: number,
+): RoadNetworkGeometries {
+  const CURB_OVERHANG = 0.22;
+  const CURB_Y = baseElevationY - 0.005;
+  const JUNCTION_Y = baseElevationY + 0.0040;
+  const TRANSITION_Y = baseElevationY + 0.0036;
+
+  // Step 1: Parse polylines into mutable point arrays
+  const workingRoads: Array<{ points: Array<{ x: number; z: number }>; width: number; tier: number }> = [];
+  for (const road of roads) {
+    const points: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i + 1 < road.xz.length; i += 2) {
+      const px = road.xz[i];
+      const pz = road.xz[i + 1];
+      const previous = points[points.length - 1];
+      if (!previous || Math.hypot(px - previous.x, pz - previous.z) > 1e-3) {
+        points.push({ x: px, z: pz });
+      }
+    }
+    if (points.length >= 2) {
+      workingRoads.push({ points, width: road.width, tier: road.tier });
+    }
+  }
+
+  // Step 2: Snap dead-end T-junction stubs (<= 1.2 world units = 12m) onto interior points of crossed road segments
+  const initialDegree = new Map<string, number>();
+  for (const road of workingRoads) {
+    for (let i = 0; i < road.points.length; i++) {
+      const key = quantizeRoadNodeKey(road.points[i].x, road.points[i].z);
+      const increment = i === 0 || i === road.points.length - 1 ? 1 : 2;
+      initialDegree.set(key, (initialDegree.get(key) ?? 0) + increment);
+    }
+  }
+
+  const CELL_SIZE = 3.5;
+  const segmentRefs: Array<{ roadIndex: number; segIndex: number; ax: number; az: number; bx: number; bz: number }> = [];
+  const spatialGrid = new Map<string, number[]>();
+  for (let roadIndex = 0; roadIndex < workingRoads.length; roadIndex++) {
+    const pts = workingRoads[roadIndex].points;
+    for (let segIndex = 0; segIndex < pts.length - 1; segIndex++) {
+      const ax = pts[segIndex].x;
+      const az = pts[segIndex].z;
+      const bx = pts[segIndex + 1].x;
+      const bz = pts[segIndex + 1].z;
+      const refId = segmentRefs.length;
+      segmentRefs.push({ roadIndex, segIndex, ax, az, bx, bz });
+      const minCellX = Math.floor(Math.min(ax, bx) / CELL_SIZE);
+      const maxCellX = Math.floor(Math.max(ax, bx) / CELL_SIZE);
+      const minCellZ = Math.floor(Math.min(az, bz) / CELL_SIZE);
+      const maxCellZ = Math.floor(Math.max(az, bz) / CELL_SIZE);
+      for (let cx = minCellX; cx <= maxCellX; cx++) {
+        for (let cz = minCellZ; cz <= maxCellZ; cz++) {
+          const cellKey = `${cx},${cz}`;
+          let bucket = spatialGrid.get(cellKey);
+          if (!bucket) {
+            bucket = [];
+            spatialGrid.set(cellKey, bucket);
+          }
+          bucket.push(refId);
+        }
+      }
+    }
+  }
+
+  const pendingSplits = new Map<string, Array<{ t: number; x: number; z: number }>>();
+  const SNAP_RADIUS_SQ = 1.2 * 1.2;
+
+  for (let roadIndex = 0; roadIndex < workingRoads.length; roadIndex++) {
+    const points = workingRoads[roadIndex].points;
+    const endIndices = [0, points.length - 1];
+    for (const endIdx of endIndices) {
+      const endpoint = points[endIdx];
+      const key = quantizeRoadNodeKey(endpoint.x, endpoint.z);
+      if ((initialDegree.get(key) ?? 0) !== 1) continue;
+
+      const centerX = Math.floor(endpoint.x / CELL_SIZE);
+      const centerZ = Math.floor(endpoint.z / CELL_SIZE);
+      let bestDistSq = SNAP_RADIUS_SQ;
+      let bestRefId = -1;
+      let bestT = 0;
+      let bestX = endpoint.x;
+      let bestZ = endpoint.z;
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = spatialGrid.get(`${centerX + dx},${centerZ + dz}`);
+          if (!bucket) continue;
+          for (const refId of bucket) {
+            const candidate = segmentRefs[refId];
+            if (candidate.roadIndex === roadIndex) continue;
+            const vx = candidate.bx - candidate.ax;
+            const vz = candidate.bz - candidate.az;
+            const lenSq = vx * vx + vz * vz;
+            if (lenSq < 1e-4) continue;
+            const t = Math.max(0, Math.min(1, ((endpoint.x - candidate.ax) * vx + (endpoint.z - candidate.az) * vz) / lenSq));
+            const projX = candidate.ax + t * vx;
+            const projZ = candidate.az + t * vz;
+            const distSq = (endpoint.x - projX) ** 2 + (endpoint.z - projZ) ** 2;
+            if (distSq < bestDistSq) {
+              bestDistSq = distSq;
+              bestRefId = refId;
+              bestT = t;
+              bestX = projX;
+              bestZ = projZ;
+            }
+          }
+        }
+      }
+
+      if (bestRefId >= 0) {
+        const target = segmentRefs[bestRefId];
+        if (bestT <= 0.05) {
+          points[endIdx] = { x: target.ax, z: target.az };
+        } else if (bestT >= 0.95) {
+          points[endIdx] = { x: target.bx, z: target.bz };
+        } else {
+          points[endIdx] = { x: bestX, z: bestZ };
+          const splitKey = `${target.roadIndex}:${target.segIndex}`;
+          let list = pendingSplits.get(splitKey);
+          if (!list) {
+            list = [];
+            pendingSplits.set(splitKey, list);
+          }
+          list.push({ t: bestT, x: bestX, z: bestZ });
+        }
+      }
+    }
+  }
+
+  // Step 2B: Detect interior segment-segment X-crossings (where OSM ways cross mid-segment without sharing a node)
+  const recordSplit = (roadIndex: number, segIndex: number, t: number, ix: number, iz: number) => {
+    const splitKey = `${roadIndex}:${segIndex}`;
+    let list = pendingSplits.get(splitKey);
+    if (!list) {
+      list = [];
+      pendingSplits.set(splitKey, list);
+    }
+    list.push({ t, x: ix, z: iz });
+  };
+
+  for (const [cellKey, bucket] of spatialGrid.entries()) {
+    if (bucket.length < 2) continue;
+    const commaIdx = cellKey.indexOf(',');
+    const cellX = Number.parseInt(cellKey.slice(0, commaIdx), 10);
+    const cellZ = Number.parseInt(cellKey.slice(commaIdx + 1), 10);
+
+    for (let aIdx = 0; aIdx < bucket.length; aIdx++) {
+      const refA = segmentRefs[bucket[aIdx]];
+      const dx1 = refA.bx - refA.ax;
+      const dz1 = refA.bz - refA.az;
+      for (let bIdx = aIdx + 1; bIdx < bucket.length; bIdx++) {
+        const refB = segmentRefs[bucket[bIdx]];
+        if (refA.roadIndex === refB.roadIndex) continue;
+        const dx2 = refB.bx - refB.ax;
+        const dz2 = refB.bz - refB.az;
+        const denom = dx1 * dz2 - dz1 * dx2;
+        if (Math.abs(denom) < 1e-4) continue;
+        const diffX = refB.ax - refA.ax;
+        const diffZ = refB.az - refA.az;
+        const t1 = (diffX * dz2 - diffZ * dx2) / denom;
+        const t2 = (diffX * dz1 - diffZ * dx1) / denom;
+        if (t1 <= 0.015 || t1 >= 0.985 || t2 <= 0.015 || t2 >= 0.985) continue;
+        const ix = refA.ax + t1 * dx1;
+        const iz = refA.az + t1 * dz1;
+        // Process each crossing exactly once in the cell containing the intersection point
+        if (Math.floor(ix / CELL_SIZE) !== cellX || Math.floor(iz / CELL_SIZE) !== cellZ) continue;
+        recordSplit(refA.roadIndex, refA.segIndex, t1, ix, iz);
+        recordSplit(refB.roadIndex, refB.segIndex, t2, ix, iz);
+      }
+    }
+  }
+
+  // Apply recorded segment splits so T-junctions share exact topological vertices
+  if (pendingSplits.size > 0) {
+    for (let roadIndex = 0; roadIndex < workingRoads.length; roadIndex++) {
+      const original = workingRoads[roadIndex].points;
+      let hasSplit = false;
+      for (let segIndex = 0; segIndex < original.length - 1; segIndex++) {
+        if (pendingSplits.has(`${roadIndex}:${segIndex}`)) {
+          hasSplit = true;
+          break;
+        }
+      }
+      if (!hasSplit) continue;
+      const rebuilt: Array<{ x: number; z: number }> = [original[0]];
+      for (let segIndex = 0; segIndex < original.length - 1; segIndex++) {
+        const splits = pendingSplits.get(`${roadIndex}:${segIndex}`);
+        if (splits && splits.length > 0) {
+          splits.sort((first, second) => first.t - second.t);
+          for (const splitPoint of splits) {
+            const last = rebuilt[rebuilt.length - 1];
+            if (Math.hypot(splitPoint.x - last.x, splitPoint.z - last.z) > 0.05) {
+              rebuilt.push({ x: splitPoint.x, z: splitPoint.z });
+            }
+          }
+        }
+        const nextEnd = original[segIndex + 1];
+        const last = rebuilt[rebuilt.length - 1];
+        if (Math.hypot(nextEnd.x - last.x, nextEnd.z - last.z) > 0.05) {
+          rebuilt.push(nextEnd);
+        }
+      }
+      workingRoads[roadIndex].points = rebuilt;
+    }
+  }
+
+  // Step 3: Build topological junction graph from snapped/split polylines
+  const nodePositions = new Map<string, { x: number; z: number; maxHalfWidth: number; edges: RoadGraphEdge[] }>();
+  const ensureNode = (px: number, pz: number, halfWidth: number) => {
+    const key = quantizeRoadNodeKey(px, pz);
+    let node = nodePositions.get(key);
+    if (!node) {
+      node = { x: px, z: pz, maxHalfWidth: halfWidth, edges: [] };
+      nodePositions.set(key, node);
+    } else if (halfWidth > node.maxHalfWidth) {
+      node.maxHalfWidth = halfWidth;
+    }
+    return { key, node };
+  };
+
+  for (let roadIndex = 0; roadIndex < workingRoads.length; roadIndex++) {
+    const road = workingRoads[roadIndex];
+    const halfWidth = road.width * 0.5;
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const startPt = road.points[i];
+      const endPt = road.points[i + 1];
+      const dx = endPt.x - startPt.x;
+      const dz = endPt.z - startPt.z;
+      const segmentLength = Math.hypot(dx, dz);
+      if (segmentLength < 1e-3) continue;
+
+      const startInfo = ensureNode(startPt.x, startPt.z, halfWidth);
+      const endInfo = ensureNode(endPt.x, endPt.z, halfWidth);
+      if (startInfo.key === endInfo.key) continue;
+
+      startInfo.node.edges.push({
+        neighborKey: endInfo.key,
+        dx: dx / segmentLength,
+        dz: dz / segmentLength,
+        angle: Math.atan2(dz, dx),
+        segmentLength,
+        halfWidth,
+        tier: road.tier,
+        roadIndex,
+      });
+      endInfo.node.edges.push({
+        neighborKey: startInfo.key,
+        dx: -dx / segmentLength,
+        dz: -dz / segmentLength,
+        angle: Math.atan2(-dz, -dx),
+        segmentLength,
+        halfWidth,
+        tier: road.tier,
+        roadIndex,
+      });
+    }
+  }
+
+  const curbBuilder = createMeshBufferBuilder();
+  const asphaltBuilder = createMeshBufferBuilder();
+  const junctionBuilder = createMeshBufferBuilder();
+
+  // Step 4: Emit continuous curb casing layer underneath all roads + trimmed tiered asphalt lane strips
+  for (const road of workingRoads) {
+    const flatXZ: number[] = [];
+    for (const point of road.points) {
+      flatXZ.push(point.x, point.z);
+    }
+    // Exterior curb/sidewalk casing beneath the road
+    appendSmoothPolylineStrip(curbBuilder, flatXZ, road.width + CURB_OVERHANG, CURB_Y, 0, 0.45, true, 0.30, 0.30);
+
+    // Tiered micro-elevation for asphalt lanes prevents z-fighting across road classes
+    const tierOffset = road.tier === 0 ? -0.0012 : (road.tier - 1) * 0.0008;
+    const laneY = baseElevationY + tierOffset;
+
+    // Split road polyline at degree >= 3 junction nodes and trim ends cleanly before intersection pads
+    let runStart = 0;
+    for (let i = 0; i < road.points.length; i++) {
+      const isLast = i === road.points.length - 1;
+      const nodeKey = quantizeRoadNodeKey(road.points[i].x, road.points[i].z);
+      const node = nodePositions.get(nodeKey);
+      const isMajorJunction = Boolean(node && node.edges.length >= 3);
+
+      if ((isMajorJunction && i > runStart) || isLast) {
+        const subPoints = road.points.slice(runStart, i + 1).map(item => ({ x: item.x, z: item.z }));
+        if (subPoints.length >= 2) {
+          // Trim start if starting at a degree >= 3 junction
+          const firstKey = quantizeRoadNodeKey(subPoints[0].x, subPoints[0].z);
+          const firstNode = nodePositions.get(firstKey);
+          if (firstNode && firstNode.edges.length >= 3) {
+            const dx = subPoints[1].x - subPoints[0].x;
+            const dz = subPoints[1].z - subPoints[0].z;
+            const segLen = Math.hypot(dx, dz);
+            const trim = Math.min(segLen * 0.38, firstNode.maxHalfWidth * 1.05);
+            if (segLen > 1e-3 && trim > 0.05) {
+              subPoints[0] = {
+                x: subPoints[0].x + (dx / segLen) * trim,
+                z: subPoints[0].z + (dz / segLen) * trim,
+              };
+            }
+          }
+
+          // Trim end if ending at a degree >= 3 junction
+          const lastIdx = subPoints.length - 1;
+          const lastKey = quantizeRoadNodeKey(subPoints[lastIdx].x, subPoints[lastIdx].z);
+          const lastNode = nodePositions.get(lastKey);
+          if (lastNode && lastNode.edges.length >= 3) {
+            const dx = subPoints[lastIdx - 1].x - subPoints[lastIdx].x;
+            const dz = subPoints[lastIdx - 1].z - subPoints[lastIdx].z;
+            const segLen = Math.hypot(dx, dz);
+            const trim = Math.min(segLen * 0.38, lastNode.maxHalfWidth * 1.05);
+            if (segLen > 1e-3 && trim > 0.05) {
+              subPoints[lastIdx] = {
+                x: subPoints[lastIdx].x + (dx / segLen) * trim,
+                z: subPoints[lastIdx].z + (dz / segLen) * trim,
+              };
+            }
+          }
+
+          const trimmedFlatXZ: number[] = [];
+          for (const item of subPoints) {
+            trimmedFlatXZ.push(item.x, item.z);
+          }
+          appendSmoothPolylineStrip(asphaltBuilder, trimmedFlatXZ, road.width, laneY, 0, 0.45, false, 0, 1);
+        }
+        runStart = i;
+      }
+    }
+  }
+
+  // Step 5: Emit seamless filleted pure-asphalt junction pads (and matching curb casing pads) at every node >= 2
+  const emitJunctionPad = (
+    targetBuilder: MeshBufferBuilder,
+    centerX: number,
+    centerZ: number,
+    sortedBranches: Array<{
+      dx: number;
+      dz: number;
+      angle: number;
+      segmentLength: number;
+      halfWidth: number;
+    }>,
+    widthPadding: number,
+    padY: number,
+  ) => {
+    const branchCount = sortedBranches.length;
+    let maxHalfWidth = 0;
+    for (const branch of sortedBranches) {
+      if (branch.halfWidth > maxHalfWidth) maxHalfWidth = branch.halfWidth;
+    }
+
+    const perimeter: Array<{ x: number; z: number }> = [];
+    const shoulders: Array<{ leftX: number; leftZ: number; rightX: number; rightZ: number; dx: number; dz: number }> = [];
+
+    for (const branch of sortedBranches) {
+      const effectiveHalf = branch.halfWidth + widthPadding;
+      const setback = Math.min(branch.segmentLength * 0.42, maxHalfWidth * 1.15);
+      const baseX = centerX + branch.dx * setback;
+      const baseZ = centerZ + branch.dz * setback;
+      const rightX = -branch.dz;
+      const rightZ = branch.dx;
+      shoulders.push({
+        leftX: baseX - rightX * effectiveHalf,
+        leftZ: baseZ - rightZ * effectiveHalf,
+        rightX: baseX + rightX * effectiveHalf,
+        rightZ: baseZ + rightZ * effectiveHalf,
+        dx: branch.dx,
+        dz: branch.dz,
+      });
+    }
+
+    for (let branchIndex = 0; branchIndex < branchCount; branchIndex++) {
+      const current = shoulders[branchIndex];
+      const next = shoulders[(branchIndex + 1) % branchCount];
+      // Add current branch's left & right threshold points (note: in CCW angle order, left comes before right)
+      perimeter.push({ x: current.leftX, z: current.leftZ });
+      perimeter.push({ x: current.rightX, z: current.rightZ });
+
+      // Smooth quadratic Bezier corner fillet from current.right -> next.left
+      let angleDiff = sortedBranches[(branchIndex + 1) % branchCount].angle - sortedBranches[branchIndex].angle;
+      while (angleDiff <= 0) angleDiff += Math.PI * 2;
+
+      if (angleDiff > 0.42 && angleDiff < 2.88) {
+        // Compute line-line intersection of the two outer curb rails for natural Bezier corner control point
+        const det = current.dx * next.dz - current.dz * next.dx;
+        let controlX = (current.rightX + next.leftX) * 0.5;
+        let controlZ = (current.rightZ + next.leftZ) * 0.5;
+        if (Math.abs(det) > 0.12) {
+          const rx = next.leftX - current.rightX;
+          const rz = next.leftZ - current.rightZ;
+          const paramT = (rx * next.dz - rz * next.dx) / det;
+          const intersectX = current.rightX + current.dx * paramT;
+          const intersectZ = current.rightZ + current.dz * paramT;
+          const maxControlDist = (maxHalfWidth + widthPadding) * 1.65;
+          if (Math.hypot(intersectX - centerX, intersectZ - centerZ) <= maxControlDist) {
+            // Pull control slightly inward toward center for a crisp rounded street-corner radius
+            controlX = centerX + (intersectX - centerX) * 0.85;
+            controlZ = centerZ + (intersectZ - centerZ) * 0.85;
+          }
+        }
+
+        const filletSteps = 3;
+        for (let step = 1; step < filletSteps; step++) {
+          const t = step / filletSteps;
+          const oneMinus = 1 - t;
+          const fx = oneMinus * oneMinus * current.rightX + 2 * oneMinus * t * controlX + t * t * next.leftX;
+          const fz = oneMinus * oneMinus * current.rightZ + 2 * oneMinus * t * controlZ + t * t * next.leftZ;
+          perimeter.push({ x: fx, z: fz });
+        }
+      }
+    }
+
+    // Fan-triangulate the smooth junction perimeter around the center using pure-asphalt UVs (u in [0.24, 0.36])
+    const uvScale = 0.04;
+    for (let i = 0; i < perimeter.length; i++) {
+      const p1 = perimeter[i];
+      const p2 = perimeter[(i + 1) % perimeter.length];
+      const u1 = Math.max(0.22, Math.min(0.38, 0.30 + (p1.x - centerX) * uvScale));
+      const v1 = (p1.z - centerZ) * 0.45;
+      const u2 = Math.max(0.22, Math.min(0.38, 0.30 + (p2.x - centerX) * uvScale));
+      const v2 = (p2.z - centerZ) * 0.45;
+      pushUpwardTriangle(targetBuilder, centerX, centerZ, 0.30, 0, p1.x, p1.z, u1, v1, p2.x, p2.z, u2, v2, padY);
+    }
+  };
+
+  for (const node of nodePositions.values()) {
+    if (node.edges.length < 2) continue;
+
+    // Deduplicate near-identical outgoing angles (e.g. overlapping corridor + OSM way along same segment)
+    const sorted = node.edges.slice().sort((first, second) => first.angle - second.angle);
+    const mergedBranches: Array<{
+      dx: number;
+      dz: number;
+      angle: number;
+      segmentLength: number;
+      halfWidth: number;
+      roadIndex: number;
+    }> = [];
+    for (const edge of sorted) {
+      const previous = mergedBranches[mergedBranches.length - 1];
+      if (previous && Math.abs(edge.angle - previous.angle) < 0.12) {
+        if (edge.halfWidth > previous.halfWidth) {
+          previous.halfWidth = edge.halfWidth;
+          previous.dx = edge.dx;
+          previous.dz = edge.dz;
+          previous.angle = edge.angle;
+        }
+        if (edge.segmentLength > previous.segmentLength) {
+          previous.segmentLength = edge.segmentLength;
+        }
+      } else {
+        mergedBranches.push({
+          dx: edge.dx,
+          dz: edge.dz,
+          angle: edge.angle,
+          segmentLength: edge.segmentLength,
+          halfWidth: edge.halfWidth,
+          roadIndex: edge.roadIndex,
+        });
+      }
+    }
+    if (mergedBranches.length >= 2) {
+      const firstBranch = mergedBranches[0];
+      const lastBranch = mergedBranches[mergedBranches.length - 1];
+      if (Math.PI * 2 - (lastBranch.angle - firstBranch.angle) < 0.12) {
+        if (lastBranch.halfWidth > firstBranch.halfWidth) {
+          firstBranch.halfWidth = lastBranch.halfWidth;
+        }
+        mergedBranches.pop();
+      }
+    }
+
+    if (mergedBranches.length >= 3) {
+      emitJunctionPad(junctionBuilder, node.x, node.z, mergedBranches, 0.02, JUNCTION_Y);
+      emitJunctionPad(curbBuilder, node.x, node.z, mergedBranches, CURB_OVERHANG * 0.5 + 0.02, CURB_Y);
+    } else if (mergedBranches.length === 2) {
+      const branchA = mergedBranches[0];
+      const branchB = mergedBranches[1];
+      const joinsDifferentRoads = branchA.roadIndex !== branchB.roadIndex;
+      const widthDiff = Math.abs(branchA.halfWidth - branchB.halfWidth) > 0.04;
+      const turnDot = -(branchA.dx * branchB.dx + branchA.dz * branchB.dz);
+      if (joinsDifferentRoads || widthDiff || turnDot < 0.88) {
+        const radius = Math.max(branchA.halfWidth, branchB.halfWidth);
+        pushRoundCap(junctionBuilder, node.x, node.z, radius, 0, Math.PI * 2, 10, TRANSITION_Y, 0.30);
+        pushRoundCap(curbBuilder, node.x, node.z, radius + CURB_OVERHANG * 0.5, 0, Math.PI * 2, 10, CURB_Y, 0.30);
       }
     }
   }
 
   return {
-    positions: new Float32Array(positions),
-    normals: new Float32Array(normals),
-    uvs: new Float32Array(uvs),
-    tangents: new Float32Array(tangents),
-    indices: new Uint32Array(indices),
+    curbs: finishMeshBufferBuilder(curbBuilder),
+    asphalt: finishMeshBufferBuilder(asphaltBuilder),
+    junctions: finishMeshBufferBuilder(junctionBuilder),
   };
 }
 

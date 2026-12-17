@@ -8,11 +8,13 @@ import { FleetInterpolator, type InterpolatedBus } from './fleet-interpolator.js
 import {
   buildFlatPolygonsGeometry,
   buildRibbonsGeometry,
+  buildRoadNetworkGeometry,
   buildTexturedQuadGeometry,
   createDetailedBusMeshes,
   createDetailedMetroMeshes,
   createTreeGeometry,
   extrudeBuildingsSplitGeometry,
+  type RoadPolylineInput,
 } from './geometry-builders.js';
 import {
   HERO_LANDMARK_EXCLUSIONS,
@@ -231,8 +233,9 @@ export class SaigonRadarScene {
   private waterPart: ScenePart;
   private buildingWallsPart: ScenePart;
   private buildingRoofsPart: ScenePart;
+  private roadCurbsPart: ScenePart;
   private roadsPart: ScenePart;
-  private busCorridorPart: ScenePart;
+  private roadJunctionsPart: ScenePart;
   private bridgesPart: ScenePart;
   private metroViaductPart: ScenePart;
   private selectedRoutePart: ScenePart | null = null;
@@ -419,7 +422,7 @@ export class SaigonRadarScene {
       visible: true,
     };
 
-    const groundRoadRibbons: Array<{ xz: number[]; width: number }> = [];
+    const groundRoadInputs: RoadPolylineInput[] = [];
     const bridgeRibbons: Array<{ xz: number[]; width: number }> = [];
     for (const road of cityData.roads) {
       const width =
@@ -432,6 +435,16 @@ export class SaigonRadarScene {
           : road.kind === 'tertiary'
           ? 0.76
           : 0.54;
+      const tier =
+        road.kind === 'motorway' || road.kind === 'trunk'
+          ? 5
+          : road.kind === 'primary'
+          ? 4
+          : road.kind === 'secondary'
+          ? 3
+          : road.kind === 'tertiary'
+          ? 2
+          : 1;
       if (road.bridge) {
         for (let i = 0; i + 3 < road.xz.length; i += 2) {
           const ax = road.xz[i];
@@ -448,28 +461,9 @@ export class SaigonRadarScene {
           }
         }
       } else {
-        groundRoadRibbons.push({ xz: road.xz, width });
+        groundRoadInputs.push({ xz: road.xz, width, tier });
       }
     }
-
-    const roadsGeom = buildRibbonsGeometry(groundRoadRibbons, Y_ROADS, 0, 0.45);
-    this.roadsPart = {
-      name: 'saigon-roads',
-      geometry: roadsGeom,
-      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
-      material: {
-        color: [0.76, 0.77, 0.80],
-        metallic: 0.0,
-        roughness: 0.88,
-        emission: 0,
-        emissiveColor: [1.0, 0.86, 0.65],
-        map: roadTextures.map,
-        emissiveMap: roadTextures.emissiveMap,
-      },
-      castShadow: false,
-      receiveShadow: true,
-      visible: true,
-    };
 
     // Index rendered OSM road segments into a spatial grid to detect unmapped terminal/outer bus corridors
     const ROAD_CELL_SIZE = 4.0;
@@ -499,8 +493,7 @@ export class SaigonRadarScene {
       }
     }
 
-    // Guaranteed paved asphalt beneath bus terminal driveways & outer HCMC bus corridors (excluding river & existing OSM roads)
-    const busCorridorRibbons: Array<{ xz: number[]; width: number }> = [];
+    // Merge unmapped bus terminal driveways & outer bus corridors into the unified seamless road network
     const seenSegments = new Set<string>();
     for (const route of ebmsData.routes) {
       if (/^SWB/i.test(route.routeNo)) continue;
@@ -519,19 +512,30 @@ export class SaigonRadarScene {
           const segmentKey = `${Math.round(ax)},${Math.round(az)}:${Math.round(bx)},${Math.round(bz)}`;
           if (seenSegments.has(segmentKey)) continue;
           seenSegments.add(segmentKey);
-          busCorridorRibbons.push({ xz: [ax, az, bx, bz], width: 0.96 });
+          groundRoadInputs.push({ xz: [ax, az, bx, bz], width: 0.96, tier: 0 });
         }
       }
     }
-    const busCorridorGeom = buildRibbonsGeometry(
-      busCorridorRibbons.length > 0 ? busCorridorRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
-      Y_ROADS - 0.006,
-      0,
-      0.45,
-    );
-    this.busCorridorPart = {
-      name: 'saigon-bus-corridor-roads',
-      geometry: busCorridorGeom,
+
+    const roadNetwork = buildRoadNetworkGeometry(groundRoadInputs, Y_ROADS);
+    this.roadCurbsPart = {
+      name: 'saigon-road-curbs',
+      geometry: roadNetwork.curbs,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.84, 0.85, 0.87],
+        metallic: 0.0,
+        roughness: 0.92,
+        emission: 0,
+        emissiveColor: [0.95, 0.80, 0.56],
+      },
+      castShadow: false,
+      receiveShadow: true,
+      visible: roadNetwork.curbs.indices.length > 0,
+    };
+    this.roadsPart = {
+      name: 'saigon-roads',
+      geometry: roadNetwork.asphalt,
       matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       material: {
         color: [0.76, 0.77, 0.80],
@@ -544,7 +548,24 @@ export class SaigonRadarScene {
       },
       castShadow: false,
       receiveShadow: true,
-      visible: busCorridorRibbons.length > 0,
+      visible: roadNetwork.asphalt.indices.length > 0,
+    };
+    this.roadJunctionsPart = {
+      name: 'saigon-road-junctions',
+      geometry: roadNetwork.junctions,
+      matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      material: {
+        color: [0.76, 0.77, 0.80],
+        metallic: 0.0,
+        roughness: 0.88,
+        emission: 0,
+        emissiveColor: [1.0, 0.86, 0.65],
+        map: roadTextures.map,
+        emissiveMap: roadTextures.emissiveMap,
+      },
+      castShadow: false,
+      receiveShadow: true,
+      visible: roadNetwork.junctions.indices.length > 0,
     };
 
     const bridgesGeom = buildRibbonsGeometry(
@@ -973,8 +994,9 @@ export class SaigonRadarScene {
       this.waterPart,
       this.buildingWallsPart,
       this.buildingRoofsPart,
-      this.busCorridorPart,
+      this.roadCurbsPart,
       this.roadsPart,
+      this.roadJunctionsPart,
       this.bridgesPart,
       this.metroViaductPart,
       ...this.treeParts,
@@ -1116,10 +1138,16 @@ export class SaigonRadarScene {
     this.buildingWallsPart.material.color = atmosphere.buildingColor;
     this.buildingWallsPart.material.emission = atmosphere.buildingWindowEmission;
     this.buildingRoofsPart.material.color = atmosphere.roofColor;
+    this.roadCurbsPart.material.color = [
+      Math.min(1, atmosphere.roadColor[0] * 1.12),
+      Math.min(1, atmosphere.roadColor[1] * 1.12),
+      Math.min(1, atmosphere.roadColor[2] * 1.12),
+    ];
+    this.roadCurbsPart.material.emission = atmosphere.roadEmission * 0.25;
     this.roadsPart.material.color = atmosphere.roadColor;
     this.roadsPart.material.emission = atmosphere.roadEmission;
-    this.busCorridorPart.material.color = atmosphere.roadColor;
-    this.busCorridorPart.material.emission = atmosphere.roadEmission;
+    this.roadJunctionsPart.material.color = atmosphere.roadColor;
+    this.roadJunctionsPart.material.emission = atmosphere.roadEmission;
     this.bridgesPart.material.color = atmosphere.roadColor;
     this.bridgesPart.material.emission = atmosphere.roadEmission;
     dirtyParts.push(
@@ -1129,8 +1157,9 @@ export class SaigonRadarScene {
       this.waterPart,
       this.buildingWallsPart,
       this.buildingRoofsPart,
-      this.busCorridorPart,
+      this.roadCurbsPart,
       this.roadsPart,
+      this.roadJunctionsPart,
       this.bridgesPart,
     );
 

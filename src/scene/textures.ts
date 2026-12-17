@@ -166,7 +166,8 @@ export function createBuildingFacadeTextures(): BuildingTextureSet {
 
 /**
  * Generates a 256x256 tileable Saigon asphalt street map:
- * u across road width (pale curb sidewalks at edges, dashed center lane line), v along length.
+ * u across road width (subtle edge stripes, dashed center divider, clean pure-asphalt zones around u=0.25..0.38).
+ * Exterior curbs live on a separate casing layer beneath the asphalt so curbs never slice across intersections.
  */
 export function createRoadTextures(): { map: CrucibleTextureDescriptor; emissiveMap: CrucibleTextureDescriptor } {
   const size = 256;
@@ -179,32 +180,20 @@ export function createRoadTextures(): { map: CrucibleTextureDescriptor; emissive
     for (let x = 0; x < size; x++) {
       const uNorm = x / size;
       const pixelOffset = (y * size + x) * 4;
-      const grain = (hash2D(x * 0.8, y * 0.8) - 0.5) * 18;
+      const grain = (hash2D(x * 0.8, y * 0.8) - 0.5) * 16;
 
-      const isCurb = uNorm < 0.10 || uNorm > 0.90;
-      const isCenterLine = isDash && Math.abs(uNorm - 0.5) < 0.022;
-      const isEdgeLine = Math.abs(uNorm - 0.13) < 0.015 || Math.abs(uNorm - 0.87) < 0.015;
+      const isCenterLine = isDash && Math.abs(uNorm - 0.5) < 0.020;
+      const isEdgeLine = Math.abs(uNorm - 0.055) < 0.014 || Math.abs(uNorm - 0.945) < 0.014;
 
-      if (isCurb) {
-        const curbVal = clampByte(192 + grain * 0.6);
-        baseData[pixelOffset] = curbVal;
-        baseData[pixelOffset + 1] = curbVal;
-        baseData[pixelOffset + 2] = clampByte(curbVal * 0.98);
+      if (isCenterLine || isEdgeLine) {
+        baseData[pixelOffset] = 232;
+        baseData[pixelOffset + 1] = 230;
+        baseData[pixelOffset + 2] = 222;
         baseData[pixelOffset + 3] = 255;
 
-        emissiveData[pixelOffset] = 65;
-        emissiveData[pixelOffset + 1] = 50;
-        emissiveData[pixelOffset + 2] = 32;
-        emissiveData[pixelOffset + 3] = 255;
-      } else if (isCenterLine || isEdgeLine) {
-        baseData[pixelOffset] = 236;
-        baseData[pixelOffset + 1] = 234;
-        baseData[pixelOffset + 2] = 224;
-        baseData[pixelOffset + 3] = 255;
-
-        emissiveData[pixelOffset] = 140;
-        emissiveData[pixelOffset + 1] = 112;
-        emissiveData[pixelOffset + 2] = 68;
+        emissiveData[pixelOffset] = 132;
+        emissiveData[pixelOffset + 1] = 108;
+        emissiveData[pixelOffset + 2] = 66;
         emissiveData[pixelOffset + 3] = 255;
       } else {
         const asphalt = clampByte(126 + grain);
