@@ -16,6 +16,9 @@ import {
   createRadarRingGeometry,
   createTreeGeometry,
   extrudeBuildingsSplitGeometry,
+  filterTreePointsAwayFromWater,
+  isSegmentOnHeroBridge,
+  sampleBaSonDeckElevation,
   type RoadPolylineInput,
   type TunnelPolylineInput,
 } from './geometry-builders.js';
@@ -143,13 +146,14 @@ const Y_GROUND = 0.0;
 const Y_PARK = 0.020;
 const Y_WATER = 0.025;
 const Y_ROADS = 0.075;
-const Y_BRIDGES = 0.48;
+const Y_BRIDGES = 0.42;
 const Y_TRAFFIC = 0.112;
 const Y_HALO = 0.132;
 const Y_SELECTED_ROUTE = 0.16;
 const Y_METRO_VIADUCT = 0.95;
 const Y_BUS = 0.085;
 const Y_METRO_TRAIN = 0.96;
+const TREE_WATER_CLEARANCE = 1.5;
 
 interface WaterPolyEntry {
   xz: number[];
@@ -187,8 +191,9 @@ function computePolygonBox(xz: number[]): WaterPolyEntry {
   return { xz, minX, maxX, minZ, maxZ };
 }
 
-const HERO_BRIDGE_DECKS: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> =
+const HERO_BRIDGE_DECKS: ReadonlyArray<{ id: string; ax: number; az: number; bx: number; bz: number; yDeck: number; halfWidth: number }> =
   HERO_BRIDGE_SPANS.map(span => ({
+    id: span.id,
     ax: span.start[0],
     az: span.start[1],
     bx: span.end[0],
@@ -383,7 +388,7 @@ export class SaigonRadarScene {
     const facadeTextures = createBuildingFacadeTextures();
     const waterNormal = createWaterNormalTexture();
 
-    const groundGeom = buildFlatPolygonsGeometry([[-960, -960, 960, -960, 960, 960, -960, 960]], Y_GROUND, 0.14);
+    const groundGeom = buildFlatPolygonsGeometry([[-1450, -1450, 1450, -1450, 1450, 1450, -1450, 1450]], Y_GROUND, 0.14);
     this.groundPart = {
       name: 'saigon-ground',
       geometry: groundGeom,
@@ -558,7 +563,9 @@ export class SaigonRadarScene {
       if (kind === 'primary') return isLink ? 0.86 : 1.32;
       if (kind === 'secondary') return isLink ? 0.72 : 0.98;
       if (kind === 'tertiary') return isLink ? 0.62 : 0.76;
-      return 0.52;
+      if (kind === 'living_street') return 0.46;
+      if (kind === 'service') return 0.42;
+      return 0.50;
     };
 
     for (const road of cityData.roads) {
@@ -592,18 +599,16 @@ export class SaigonRadarScene {
       }
 
       if (isBridge) {
-        for (let i = 0; i + 3 < road.xz.length; i += 2) {
-          const ax = road.xz[i];
-          const az = road.xz[i + 1];
-          const bx = road.xz[i + 2];
-          const bz = road.xz[i + 3];
-          const midX = (ax + bx) * 0.5;
-          const midZ = (az + bz) * 0.5;
-          const nearHeroBridge = HERO_BRIDGE_DECKS.some(
-            deck => pointToSegmentDistSq(midX, midZ, deck.ax, deck.az, deck.bx, deck.bz) <= 4.5 * 4.5,
+        for (let offset = 0; offset + 3 < road.xz.length; offset += 2) {
+          const startX = road.xz[offset];
+          const startZ = road.xz[offset + 1];
+          const endX = road.xz[offset + 2];
+          const endZ = road.xz[offset + 3];
+          const onHeroBridge = HERO_BRIDGE_DECKS.some(deck =>
+            isSegmentOnHeroBridge(startX, startZ, endX, endZ, deck),
           );
-          if (!nearHeroBridge) {
-            bridgeRibbons.push({ xz: [ax, az, bx, bz], width });
+          if (!onHeroBridge) {
+            bridgeRibbons.push({ xz: [startX, startZ, endX, endZ], width });
           }
         }
       } else {
@@ -723,7 +728,7 @@ export class SaigonRadarScene {
     const bridgesGeom = buildRibbonsGeometry(
       bridgeRibbons.length > 0 ? bridgeRibbons : [{ xz: [0, 0, 0.1, 0], width: 0.5 }],
       Y_BRIDGES,
-      0.34,
+      0.22,
       0.45,
     );
     this.bridgesPart = {
@@ -772,15 +777,20 @@ export class SaigonRadarScene {
 
     // Instanced urban & park trees (1 draw call for up to 1,700 trees)
     const treeGeometry = createTreeGeometry();
-    const treePoints = cityData.treePoints ?? [];
-    for (let i = 0; i + 2 < treePoints.length; i += 3) {
-      const tx = treePoints[i];
-      const tz = treePoints[i + 1];
-      const scale = treePoints[i + 2];
+    const treePoints = filterTreePointsAwayFromWater(
+      cityData.treePoints ?? [],
+      waterPolys,
+      waterwayLines,
+      TREE_WATER_CLEARANCE,
+    );
+    for (let offset = 0; offset + 2 < treePoints.length; offset += 3) {
+      const treeX = treePoints[offset];
+      const treeZ = treePoints[offset + 1];
+      const scale = treePoints[offset + 2];
       const matrix = new Float32Array(16);
-      writeYawMatrix(matrix, tx, Y_PARK, tz, (i * 0.618) % (Math.PI * 2), scale);
+      writeYawMatrix(matrix, treeX, Y_PARK, treeZ, (offset * 0.618) % (Math.PI * 2), scale);
       this.treeParts.push({
-        name: `tree-${i / 3}`,
+        name: `tree-${offset / 3}`,
         geometry: treeGeometry,
         matrix,
         material: {
@@ -1389,6 +1399,14 @@ export class SaigonRadarScene {
   private resolveBusElevationY(px: number, pz: number): number {
     for (const heroBridge of HERO_BRIDGE_DECKS) {
       if (pointToSegmentDistSq(px, pz, heroBridge.ax, heroBridge.az, heroBridge.bx, heroBridge.bz) <= heroBridge.halfWidth * heroBridge.halfWidth) {
+        if (heroBridge.id === 'bason') {
+          const deltaX = heroBridge.bx - heroBridge.ax;
+          const deltaZ = heroBridge.bz - heroBridge.az;
+          const spanSquared = deltaX * deltaX + deltaZ * deltaZ;
+          const fractionT =
+            spanSquared > 1e-6 ? ((px - heroBridge.ax) * deltaX + (pz - heroBridge.az) * deltaZ) / spanSquared : 0;
+          return sampleBaSonDeckElevation(fractionT) + 0.04;
+        }
         return heroBridge.yDeck;
       }
     }
@@ -1888,10 +1906,14 @@ export class SaigonRadarScene {
     selectedTrainRef: MetroTrainState | null,
   ): RadarOverlayIndicator[] {
     const isMobile = viewportWidth <= 960;
-    const marginTop = isMobile ? 78 : 96;
-    const marginBottom = isMobile ? 80 : 78;
-    const marginLeft = 28;
-    const marginRight = isMobile ? 60 : 78;
+    const hudHeaderBottom =
+      typeof document !== 'undefined'
+        ? (document.querySelector('.hud-top')?.getBoundingClientRect().bottom ?? 0)
+        : 0;
+    const marginTop = Math.max(isMobile ? 76 : 92, Math.ceil(hudHeaderBottom) + 12);
+    const marginBottom = isMobile ? 78 : 76;
+    const marginLeft = 16;
+    const marginRight = isMobile ? 56 : 72;
     const maxTotalPins = isMobile ? 9 : 18;
     const showBusSpeed = this.cameraRig.current.distance < 115;
 
@@ -1899,10 +1921,12 @@ export class SaigonRadarScene {
     const results: RadarOverlayIndicator[] = [];
     const nextVisibleIds = new Set<string>();
 
-    const fitsInViewport = (screenX: number, screenY: number): boolean =>
-      screenX >= marginLeft &&
-      screenX <= viewportWidth - marginRight &&
-      screenY >= marginTop &&
+    const fitsInViewport = (screenX: number, screenY: number, halfWidth: number, topHeight: number): boolean =>
+      Number.isFinite(screenX) &&
+      Number.isFinite(screenY) &&
+      screenX >= marginLeft + halfWidth &&
+      screenX <= viewportWidth - marginRight - halfWidth &&
+      screenY >= marginTop + topHeight &&
       screenY <= viewportHeight - marginBottom;
 
     const tryReserveSlot = (screenX: number, screenY: number, halfWidth: number, halfHeight: number): boolean => {
@@ -1922,7 +1946,7 @@ export class SaigonRadarScene {
     if (selectedBusRef && this.layers.buses) {
       const busY = this.resolveBusElevationY(selectedBusRef.x, selectedBusRef.z) + 0.52;
       const projected = projectToScreen(cameraFrame, [selectedBusRef.x, busY, selectedBusRef.z], viewportWidth, viewportHeight, { world: true });
-      if (projected.inFront && fitsInViewport(projected.x, projected.y)) {
+      if (projected.inFront && fitsInViewport(projected.x, projected.y, 48, 36)) {
         const indicatorId = `bus:${selectedBusRef.plate}`;
         tryReserveSlot(projected.x, projected.y, 46, 20);
         nextVisibleIds.add(indicatorId);
@@ -1946,7 +1970,7 @@ export class SaigonRadarScene {
       for (const train of this.activeTrains) {
         if (train.progress < 0.175) continue;
         const projected = projectToScreen(cameraFrame, [train.x, Y_METRO_TRAIN + 0.72, train.z], viewportWidth, viewportHeight, { world: true });
-        if (!projected.inFront || !fitsInViewport(projected.x, projected.y)) continue;
+        if (!projected.inFront || !fitsInViewport(projected.x, projected.y, 46, 36)) continue;
         const isSelected = train.id === selectedTrainRef?.id;
         if (!isSelected && !tryReserveSlot(projected.x, projected.y, 44, 18)) continue;
         if (isSelected) tryReserveSlot(projected.x, projected.y, 46, 20);
@@ -1973,7 +1997,7 @@ export class SaigonRadarScene {
         if (shownHotspots >= maxHotspotPins) break;
         const hotspotY = Math.max(Y_HALO, this.resolveBusElevationY(hotspot.x, hotspot.z)) + 0.75;
         const projected = projectToScreen(cameraFrame, [hotspot.x, hotspotY, hotspot.z], viewportWidth, viewportHeight, { world: true });
-        if (!projected.inFront || !fitsInViewport(projected.x, projected.y)) continue;
+        if (!projected.inFront || !fitsInViewport(projected.x, projected.y, 88, 38)) continue;
         const isSelected = hotspot.id === this.selectedHotspotId;
         if (!tryReserveSlot(projected.x, projected.y, 68, 22)) continue;
         nextVisibleIds.add(hotspot.id);
@@ -2003,11 +2027,13 @@ export class SaigonRadarScene {
         score: number;
       }> = [];
 
+      const busHalfWidth = showBusSpeed ? 46 : 32;
+
       for (const bus of this.activeBuses) {
         if (bus.plate === this.selectedBusPlate) continue;
         const busY = this.resolveBusElevationY(bus.x, bus.z) + 0.50;
         const projected = projectToScreen(cameraFrame, [bus.x, busY, bus.z], viewportWidth, viewportHeight, { world: true });
-        if (!projected.inFront || !fitsInViewport(projected.x, projected.y)) continue;
+        if (!projected.inFront || !fitsInViewport(projected.x, projected.y, busHalfWidth, 36)) continue;
 
         const worldDistance = Math.hypot(bus.x - eyeX, bus.z - eyeZ);
         const centerOffset = Math.hypot(projected.x - centerX, projected.y - centerY) / Math.max(1, viewportWidth);

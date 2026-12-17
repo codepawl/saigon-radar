@@ -1,6 +1,6 @@
 import { box, cylinder } from '@codepawlhq/crucible';
 import { latLngToWorld } from '../shared/geo.js';
-import { extrudeBuildingsSplitGeometry } from './geometry-builders.js';
+import { buildBaSonBridgeMeshes, extrudeBuildingsSplitGeometry } from './geometry-builders.js';
 import type { BuildingTextureSet } from './textures.js';
 
 export interface ScenePart {
@@ -45,12 +45,12 @@ export interface HeroBridgeSpan {
 export const HERO_BRIDGE_SPANS: readonly HeroBridgeSpan[] = [
   {
     id: 'bason',
-    start: [71.9, -46.8],
-    end: [127.4, -14.4],
-    pylon: [101.0, -29.8],
-    width: 2.3,
-    deckHeight: 1.38,
-    yDeck: 1.56,
+    start: [83.35, -39.35],
+    end: [127.55, -14.81],
+    pylon: [109.0, -25.1],
+    width: 2.35,
+    deckHeight: 1.46,
+    yDeck: 1.54,
   },
   {
     id: 'thuthiem1',
@@ -332,74 +332,58 @@ export function createSaigonLandmarks(facadeTextures?: BuildingTextureSet): { pa
     { metallic: 0.6, roughness: 0.3 },
   );
 
-  // 3. Cau Ba Son (Thu Thiem 2 cable-stayed bridge aligned to exact OSM bridge span)
+  // 3. Cau Ba Son (Thu Thiem 2 asymmetric leaning inverted-Y cable-stayed bridge aligned to Overture span)
   const basonSpan = HERO_BRIDGE_SPANS[0];
-  const basonStart = { x: basonSpan.start[0], z: basonSpan.start[1] };
-  const basonEnd = { x: basonSpan.end[0], z: basonSpan.end[1] };
-  const bridgeCenterX = (basonStart.x + basonEnd.x) * 0.5;
-  const bridgeCenterZ = (basonStart.z + basonEnd.z) * 0.5;
-  const bridgeDx = basonEnd.x - basonStart.x;
-  const bridgeDz = basonEnd.z - basonStart.z;
-  const bridgeLen = Math.hypot(bridgeDx, bridgeDz);
-  const bridgeYaw = Math.atan2(-bridgeDz, bridgeDx);
+  const baSonMeshes = buildBaSonBridgeMeshes(
+    basonSpan.start[0],
+    basonSpan.start[1],
+    basonSpan.end[0],
+    basonSpan.end[1],
+    basonSpan.width,
+  );
+  const identityMatrix = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
-  addPart(
-    'bason-deck',
-    unitBox,
-    makeTransformMatrix(bridgeCenterX, basonSpan.deckHeight, bridgeCenterZ, bridgeLen, 0.34, basonSpan.width, bridgeYaw),
-    [0.82, 0.84, 0.87],
-    {
-      metallic: 0.15,
-      roughness: 0.6,
-      nightColor: [0.22, 0.25, 0.32],
-      nightEmission: 0.25,
-      nightEmissiveColor: [0.95, 0.82, 0.56],
-    },
-  );
-  const pylon = { x: basonSpan.pylon![0], z: basonSpan.pylon![1] };
-  const pylonTopX = pylon.x + Math.cos(bridgeYaw) * 2.1;
-  const pylonTopZ = pylon.z - Math.sin(bridgeYaw) * 2.1;
-  addPart(
-    'bason-pylon-main',
-    unitBox,
-    makeTransformMatrix(pylon.x, 6.6, pylon.z, 0.88, 11.4, 1.45, bridgeYaw, -0.22),
-    [0.96, 0.96, 0.97],
-    {
-      metallic: 0.2,
-      roughness: 0.32,
-      nightColor: [0.85, 0.88, 0.94],
-      nightEmission: 1.1,
-      nightEmissiveColor: [0.98, 0.74, 0.38],
-    },
-  );
-  for (const frac of [0.18, 0.42, 0.68, 0.88]) {
-    const px = basonStart.x + bridgeDx * frac;
-    const pz = basonStart.z + bridgeDz * frac;
-    addPart(
-      `bason-pier-${frac}`,
-      unitBox,
-      makeTransformMatrix(px, 0.65, pz, 0.7, 1.3, 1.5, bridgeYaw),
-      [0.78, 0.79, 0.82],
-      { metallic: 0.05, roughness: 0.85, castShadow: false },
-    );
-  }
-  for (const frac of [0.14, 0.22, 0.30, 0.38, 0.60, 0.70, 0.80, 0.90]) {
-    const anchorX = basonStart.x + bridgeDx * frac;
-    const anchorZ = basonStart.z + bridgeDz * frac;
-    addPart(
-      `bason-cable-${frac}`,
-      unitBox,
-      makeCableMatrix(pylonTopX, 11.5, pylonTopZ, anchorX, 1.52, anchorZ, 0.07),
-      [0.92, 0.94, 0.96],
-      {
-        metallic: 0.4,
-        roughness: 0.3,
-        nightEmission: 0.75,
-        nightEmissiveColor: [0.95, 0.78, 0.48],
-        castShadow: false,
-      },
-    );
-  }
+  addPart('bason-deck-soffit', baSonMeshes.deckSoffit, new Float32Array(identityMatrix), [0.84, 0.85, 0.88], {
+    metallic: 0.08,
+    roughness: 0.62,
+    nightColor: [0.24, 0.27, 0.34],
+    nightEmission: 0.16,
+    nightEmissiveColor: [0.95, 0.82, 0.56],
+  });
+  addPart('bason-deck-asphalt', baSonMeshes.deckAsphalt, new Float32Array(identityMatrix), [0.28, 0.30, 0.33], {
+    metallic: 0.02,
+    roughness: 0.88,
+    nightColor: [0.18, 0.19, 0.23],
+    nightEmission: 0.08,
+    castShadow: false,
+  });
+  addPart('bason-deck-parapets', baSonMeshes.deckParapets, new Float32Array(identityMatrix), [0.93, 0.94, 0.96], {
+    metallic: 0.12,
+    roughness: 0.45,
+    nightColor: [0.65, 0.70, 0.78],
+    nightEmission: 0.48,
+    nightEmissiveColor: [1.0, 0.84, 0.54],
+  });
+  addPart('bason-pylon-concrete', baSonMeshes.pylonConcrete, new Float32Array(identityMatrix), [0.76, 0.78, 0.81], {
+    metallic: 0.05,
+    roughness: 0.80,
+    nightColor: [0.22, 0.24, 0.28],
+    nightEmission: 0.12,
+  });
+  addPart('bason-pylon-spire', baSonMeshes.pylonSpire, new Float32Array(identityMatrix), [0.97, 0.97, 0.98], {
+    metallic: 0.24,
+    roughness: 0.28,
+    nightColor: [0.90, 0.92, 0.96],
+    nightEmission: 1.25,
+    nightEmissiveColor: [1.0, 0.78, 0.42],
+  });
+  addPart('bason-stay-cables', baSonMeshes.cables, new Float32Array(identityMatrix), [0.93, 0.95, 0.97], {
+    metallic: 0.38,
+    roughness: 0.28,
+    nightEmission: 0.85,
+    nightEmissiveColor: [1.0, 0.80, 0.48],
+    castShadow: false,
+  });
 
   // 4. Cau Thu Thiem 1 & Cau Sai Gon river bridges aligned to exact OSM spans
   for (const bridge of HERO_BRIDGE_SPANS.slice(1)) {

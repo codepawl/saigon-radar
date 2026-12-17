@@ -15,7 +15,22 @@ EARTH_RADIUS_M = 6378137.0
 DEG_TO_RAD = math.pi / 180.0
 COS_ORIGIN = math.cos(ORIGIN_LAT * DEG_TO_RAD)
 
-LON_MIN, LAT_MIN, LON_MAX, LAT_MAX = 106.650, 10.740, 106.748, 10.816
+LON_MIN, LAT_MIN, LON_MAX, LAT_MAX = 106.632, 10.725, 106.766, 10.830
+
+
+def pseudo_random(seed: int) -> float:
+    value = math.sin(seed * 12.9898 + 78.233) * 43758.5453
+    return value - math.floor(value)
+
+
+def point_to_segment_dist_sq(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> float:
+    dx = bx - ax
+    dz = bz - az
+    len_sq = dx * dx + dz * dz
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / len_sq)) if len_sq > 1e-9 else 0.0
+    cx = ax + t * dx
+    cz = az + t * dz
+    return (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
 
 
 def lng_lat_to_world(longitude: float, latitude: float) -> tuple[float, float]:
@@ -160,14 +175,14 @@ def main() -> None:
                 min_area = 120.0 if zone_kind in (0, 1) else 320.0
                 if area_sqm < min_area or area_sqm > 4_000_000.0:
                     continue
-                if abs(center_x) > 540.0 or abs(center_z) > 540.0:
+                if abs(center_x) > 780.0 or abs(center_z) > 780.0:
                     continue
                 if is_in_existing_water(center_x, center_z):
                     continue
                 land_zones.append({"xz": flat_xz, "k": zone_kind})
                 zone_counts[zone_kind] += 1
 
-    # Supplement waterPolys with Overture park ponds, lakes, and basins not overlapping existing river polygons
+    # Supplement waterPolys with Overture park ponds, lakes, and outer canals/tributaries
     print("Downloading Overture water...")
     water_table = core.record_batch_reader("water", bbox).read_all()
     water_rows = water_table.to_pydict()
@@ -177,33 +192,117 @@ def main() -> None:
     merged_water = list(existing_water)
     for row_index in range(water_table.num_rows):
         subtype = str(water_subtypes[row_index] or "").lower()
-        if subtype not in ("pond", "lake", "reservoir", "water"):
+        if subtype not in ("pond", "lake", "reservoir", "water", "river", "canal", "stream"):
             continue
         for poly in extract_polygons(water_geoms[row_index]):
             parsed = simplify_ring_to_world(poly, tolerance_deg=0.000022, max_vertices=28)
             if parsed is None:
                 continue
             flat_xz, area_sqm, (center_x, center_z) = parsed
-            if area_sqm < 260.0 or area_sqm > 800_000.0:
+            if area_sqm < 260.0 or area_sqm > 2_500_000.0:
                 continue
-            if abs(center_x) > 540.0 or abs(center_z) > 540.0:
+            if abs(center_x) > 780.0 or abs(center_z) > 780.0:
                 continue
             if is_in_existing_water(center_x, center_z):
                 continue
             merged_water.append(flat_xz)
             added_lakes += 1
 
+    # Rebuild treePoints across all green landZones (k == 0) + arterial boulevards with strict 1.5 water clearance
+    merged_water_boxes = []
+    for polygon in merged_water:
+        xs = polygon[0::2]
+        zs = polygon[1::2]
+        if xs and zs:
+            merged_water_boxes.append((min(xs), max(xs), min(zs), max(zs), polygon))
+
+    clearance = 1.5
+    clearance_sq = clearance * clearance
+
+    def is_near_water(px: float, pz: float) -> bool:
+        for min_x, max_x, min_z, max_z, polygon in merged_water_boxes:
+            if px < min_x - clearance or px > max_x + clearance or pz < min_z - clearance or pz > max_z + clearance:
+                continue
+            if point_in_polygon_xz(px, pz, polygon):
+                return True
+            vertex_count = len(polygon) // 2
+            previous_idx = vertex_count - 1
+            for current_idx in range(vertex_count):
+                if point_to_segment_dist_sq(
+                    px,
+                    pz,
+                    polygon[previous_idx * 2],
+                    polygon[previous_idx * 2 + 1],
+                    polygon[current_idx * 2],
+                    polygon[current_idx * 2 + 1],
+                ) < clearance_sq:
+                    return True
+                previous_idx = current_idx
+        return False
+
+    tree_points: list[float] = []
+    seed = 202
+    for zone in land_zones:
+        if zone["k"] != 0 or len(tree_points) >= 2600 * 3:
+            continue
+        poly_xz = zone["xz"]
+        xs = poly_xz[0::2]
+        zs = poly_xz[1::2]
+        min_x, max_x = min(xs), max(xs)
+        min_z, max_z = min(zs), max(zs)
+        span_x = max_x - min_x
+        span_z = max_z - min_z
+        target_trees = min(90, max(3, int(round((span_x * span_z) / 14.0))))
+        placed = 0
+        tries = target_trees * 4
+        while placed < target_trees and tries > 0 and len(tree_points) < 2600 * 3:
+            tries -= 1
+            seed += 1
+            rx = min_x + pseudo_random(seed) * span_x
+            seed += 1
+            rz = min_z + pseudo_random(seed) * span_z
+            if point_in_polygon_xz(rx, rz, poly_xz) and not is_near_water(rx, rz):
+                seed += 1
+                scale = 0.75 + pseudo_random(seed) * 0.65
+                tree_points.extend([round1(rx), round1(rz), round1(scale)])
+                placed += 1
+
+    existing_roads = city_data.get("roads", [])
+    for road_index in range(0, len(existing_roads), 7):
+        if len(tree_points) >= 3200 * 3:
+            break
+        road = existing_roads[road_index]
+        if road.get("bridge") or road.get("kind") not in ("trunk", "primary"):
+            continue
+        road_xz = road.get("xz", [])
+        if len(road_xz) < 4:
+            continue
+        ax, az, bx, bz = road_xz[0], road_xz[1], road_xz[2], road_xz[3]
+        dx, dz = bx - ax, bz - az
+        seg_len = math.hypot(dx, dz)
+        if seg_len < 3.0:
+            continue
+        side = 1.0 if road_index % 2 == 0 else -1.0
+        tx = ax + dx * 0.5 + (-dz / seg_len) * 1.25 * side
+        tz = az + dz * 0.5 + (dx / seg_len) * 1.25 * side
+        if is_near_water(tx, tz):
+            continue
+        seed += 1
+        tree_points.extend([round1(tx), round1(tz), round1(0.8 + pseudo_random(seed) * 0.35)])
+
     city_data["landZones"] = land_zones
     city_data["landZoneCount"] = len(land_zones)
     city_data["waterPolys"] = merged_water
     city_data["waterPolyCount"] = len(merged_water)
+    city_data["treePoints"] = tree_points
+    city_data["treeCount"] = len(tree_points) // 3
 
     encoded = json.dumps(city_data, separators=(",", ":"))
     city_path.write_text(encoded, encoding="utf-8")
     size_mb = len(encoded.encode("utf-8")) / (1024 * 1024)
     print(
         f"Updated saigon-city.json: {size_mb:.2f} MB | landZones={len(land_zones)} {zone_counts} | "
-        f"waterPolys={len(merged_water)} (+{added_lakes} Overture lakes/ponds)"
+        f"waterPolys={len(merged_water)} (+{added_lakes} Overture water) | trees={len(tree_points) // 3}"
     )
 
 

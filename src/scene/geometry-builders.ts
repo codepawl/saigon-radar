@@ -2008,3 +2008,740 @@ export function createRadarRingGeometry(
     indices: new Uint32Array(indices),
   };
 }
+
+export interface CanalRibbonInput {
+  xz: readonly number[];
+  width: number;
+}
+
+function pointInPolygonXZ(pointX: number, pointZ: number, polygonXZ: readonly number[]): boolean {
+  const vertexCount = Math.floor(polygonXZ.length / 2);
+  let inside = false;
+  for (let currentIndex = 0, previousIndex = vertexCount - 1; currentIndex < vertexCount; previousIndex = currentIndex++) {
+    const currentX = polygonXZ[currentIndex * 2];
+    const currentZ = polygonXZ[currentIndex * 2 + 1];
+    const previousX = polygonXZ[previousIndex * 2];
+    const previousZ = polygonXZ[previousIndex * 2 + 1];
+    const crossesRay =
+      currentZ > pointZ !== previousZ > pointZ &&
+      pointX < ((previousX - currentX) * (pointZ - currentZ)) / (previousZ - currentZ + 1e-9) + currentX;
+    if (crossesRay) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointToSegmentDistanceSquared(
+  pointX: number,
+  pointZ: number,
+  startX: number,
+  startZ: number,
+  endX: number,
+  endZ: number,
+): number {
+  const deltaX = endX - startX;
+  const deltaZ = endZ - startZ;
+  const lengthSquared = deltaX * deltaX + deltaZ * deltaZ;
+  const projection =
+    lengthSquared > 1e-9
+      ? Math.max(0, Math.min(1, ((pointX - startX) * deltaX + (pointZ - startZ) * deltaZ) / lengthSquared))
+      : 0;
+  const closestX = startX + projection * deltaX;
+  const closestZ = startZ + projection * deltaZ;
+  const offsetX = pointX - closestX;
+  const offsetZ = pointZ - closestZ;
+  return offsetX * offsetX + offsetZ * offsetZ;
+}
+
+function isPointTooCloseToWater(
+  pointX: number,
+  pointZ: number,
+  waterBoxes: ReadonlyArray<{
+    xz: readonly number[];
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }>,
+  canalRibbons: readonly CanalRibbonInput[],
+  minimumClearance: number,
+  clearanceSquared: number,
+): boolean {
+  for (const box of waterBoxes) {
+    if (
+      pointX < box.minX - minimumClearance ||
+      pointX > box.maxX + minimumClearance ||
+      pointZ < box.minZ - minimumClearance ||
+      pointZ > box.maxZ + minimumClearance
+    ) {
+      continue;
+    }
+    if (pointInPolygonXZ(pointX, pointZ, box.xz)) {
+      return true;
+    }
+    const vertexCount = Math.floor(box.xz.length / 2);
+    for (let currentIndex = 0, previousIndex = vertexCount - 1; currentIndex < vertexCount; previousIndex = currentIndex++) {
+      const edgeStartX = box.xz[previousIndex * 2];
+      const edgeStartZ = box.xz[previousIndex * 2 + 1];
+      const edgeEndX = box.xz[currentIndex * 2];
+      const edgeEndZ = box.xz[currentIndex * 2 + 1];
+      if (pointToSegmentDistanceSquared(pointX, pointZ, edgeStartX, edgeStartZ, edgeEndX, edgeEndZ) < clearanceSquared) {
+        return true;
+      }
+    }
+  }
+
+  for (const ribbon of canalRibbons) {
+    const canalClearance = minimumClearance + ribbon.width * 0.5;
+    const canalClearanceSquared = canalClearance * canalClearance;
+    for (let offset = 0; offset + 3 < ribbon.xz.length; offset += 2) {
+      const startX = ribbon.xz[offset];
+      const startZ = ribbon.xz[offset + 1];
+      const endX = ribbon.xz[offset + 2];
+      const endZ = ribbon.xz[offset + 3];
+      if (pointToSegmentDistanceSquared(pointX, pointZ, startX, startZ, endX, endZ) < canalClearanceSquared) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Filters packed `[x, z, scale, ...]` tree triplets so none sit inside or within `minimumClearance` of water polygons or canals.
+ */
+export function filterTreePointsAwayFromWater(
+  treePoints: readonly number[],
+  waterPolygons: readonly (readonly number[])[],
+  canalRibbons: readonly CanalRibbonInput[] = [],
+  minimumClearance = 1.5,
+): number[] {
+  const waterBoxes: Array<{
+    xz: readonly number[];
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
+
+  for (const polygonXZ of waterPolygons) {
+    if (polygonXZ.length < 6) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let offset = 0; offset + 1 < polygonXZ.length; offset += 2) {
+      const coordX = polygonXZ[offset];
+      const coordZ = polygonXZ[offset + 1];
+      if (coordX < minX) minX = coordX;
+      if (coordX > maxX) maxX = coordX;
+      if (coordZ < minZ) minZ = coordZ;
+      if (coordZ > maxZ) maxZ = coordZ;
+    }
+    waterBoxes.push({ xz: polygonXZ, minX, maxX, minZ, maxZ });
+  }
+
+  const clearanceSquared = minimumClearance * minimumClearance;
+  const filteredPoints: number[] = [];
+
+  for (let offset = 0; offset + 2 < treePoints.length; offset += 3) {
+    const treeX = treePoints[offset];
+    const treeZ = treePoints[offset + 1];
+    const treeScale = treePoints[offset + 2];
+    if (
+      isPointTooCloseToWater(
+        treeX,
+        treeZ,
+        waterBoxes,
+        canalRibbons,
+        minimumClearance,
+        clearanceSquared,
+      )
+    ) {
+      continue;
+    }
+    filteredPoints.push(treeX, treeZ, treeScale);
+  }
+
+  return filteredPoints;
+}
+
+export interface HeroBridgeDeckBounds {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  halfWidth: number;
+}
+
+/**
+ * Returns true only when a road/bridge segment lies inside a hero bridge corridor and aligns with its span axis,
+ * preventing perpendicular Q1 approach viaduct ramps from being culled.
+ */
+export function isSegmentOnHeroBridge(
+  startX: number,
+  startZ: number,
+  endX: number,
+  endZ: number,
+  bridgeDeck: HeroBridgeDeckBounds,
+): boolean {
+  const deckDeltaX = bridgeDeck.bx - bridgeDeck.ax;
+  const deckDeltaZ = bridgeDeck.bz - bridgeDeck.az;
+  const deckLength = Math.hypot(deckDeltaX, deckDeltaZ);
+  if (deckLength < 1e-4) return false;
+
+  const midpointX = (startX + endX) * 0.5;
+  const midpointZ = (startZ + endZ) * 0.5;
+  const fractionT =
+    ((midpointX - bridgeDeck.ax) * deckDeltaX + (midpointZ - bridgeDeck.az) * deckDeltaZ) /
+    (deckLength * deckLength);
+  if (fractionT < 0.02 || fractionT > 0.98) {
+    return false;
+  }
+
+  const distanceSquared = pointToSegmentDistanceSquared(
+    midpointX,
+    midpointZ,
+    bridgeDeck.ax,
+    bridgeDeck.az,
+    bridgeDeck.bx,
+    bridgeDeck.bz,
+  );
+  const lateralLimit = bridgeDeck.halfWidth + 1.15;
+  if (distanceSquared > lateralLimit * lateralLimit) {
+    return false;
+  }
+
+  const segmentDeltaX = endX - startX;
+  const segmentDeltaZ = endZ - startZ;
+  const segmentLength = Math.hypot(segmentDeltaX, segmentDeltaZ);
+  if (segmentLength < 1e-4) return false;
+
+  const cosAlignment = Math.abs(
+    (segmentDeltaX * deckDeltaX + segmentDeltaZ * deckDeltaZ) / (segmentLength * deckLength),
+  );
+  return cosAlignment >= 0.85;
+}
+
+/**
+ * Smooth cubic Hermite arch elevation along Cầu Ba Son from Q1 viaduct (0.48) over the Saigon River (1.46)
+ * down to Thủ Thiêm surface boulevard (0.085).
+ */
+export function sampleBaSonDeckElevation(fractionT: number): number {
+  const clampedT = Math.max(0, Math.min(1, fractionT));
+  if (clampedT <= 0.5) {
+    const normalized = clampedT / 0.5;
+    const smooth = normalized * normalized * (3 - 2 * normalized);
+    return 0.48 + (1.46 - 0.48) * smooth;
+  }
+  const normalized = (clampedT - 0.5) / 0.5;
+  const smooth = normalized * normalized * (3 - 2 * normalized);
+  return 1.46 + (0.085 - 1.46) * smooth;
+}
+
+export interface BaSonBridgeMeshes {
+  deckSoffit: CrucibleGeometry;
+  deckAsphalt: CrucibleGeometry;
+  deckParapets: CrucibleGeometry;
+  pylonConcrete: CrucibleGeometry;
+  pylonSpire: CrucibleGeometry;
+  cables: CrucibleGeometry;
+}
+
+interface SimpleGeometryBuffers {
+  positions: number[];
+  normals: number[];
+  indices: number[];
+}
+
+type Point3D = readonly [number, number, number];
+type Ring4 = readonly [Point3D, Point3D, Point3D, Point3D];
+
+function createSimpleGeometryBuffers(): SimpleGeometryBuffers {
+  return { positions: [], normals: [], indices: [] };
+}
+
+function finishSimpleGeometry(buffers: SimpleGeometryBuffers): CrucibleGeometry {
+  return {
+    positions: new Float32Array(buffers.positions),
+    normals: new Float32Array(buffers.normals),
+    indices: new Uint32Array(buffers.indices),
+  };
+}
+
+function appendFlatQuad(
+  buffers: SimpleGeometryBuffers,
+  corner0: Point3D,
+  corner1: Point3D,
+  corner2: Point3D,
+  corner3: Point3D,
+): void {
+  const edgeAX = corner1[0] - corner0[0];
+  const edgeAY = corner1[1] - corner0[1];
+  const edgeAZ = corner1[2] - corner0[2];
+  const edgeBX = corner3[0] - corner0[0];
+  const edgeBY = corner3[1] - corner0[1];
+  const edgeBZ = corner3[2] - corner0[2];
+  let normalX = edgeAY * edgeBZ - edgeAZ * edgeBY;
+  let normalY = edgeAZ * edgeBX - edgeAX * edgeBZ;
+  let normalZ = edgeAX * edgeBY - edgeAY * edgeBX;
+  const normalMagnitude = Math.hypot(normalX, normalY, normalZ) || 1;
+  normalX /= normalMagnitude;
+  normalY /= normalMagnitude;
+  normalZ /= normalMagnitude;
+
+  const baseVertex = buffers.positions.length / 3;
+  buffers.positions.push(
+    corner0[0], corner0[1], corner0[2],
+    corner1[0], corner1[1], corner1[2],
+    corner2[0], corner2[1], corner2[2],
+    corner3[0], corner3[1], corner3[2],
+  );
+  buffers.normals.push(
+    normalX, normalY, normalZ,
+    normalX, normalY, normalZ,
+    normalX, normalY, normalZ,
+    normalX, normalY, normalZ,
+  );
+  buffers.indices.push(baseVertex, baseVertex + 1, baseVertex + 2, baseVertex, baseVertex + 2, baseVertex + 3);
+}
+
+/**
+ * Sweeps a closed sequence of 4-corner rings `[bottomLeft, bottomRight, topRight, topLeft]` into a solid manifold mesh.
+ */
+function appendSweptRings(buffers: SimpleGeometryBuffers, rings: readonly Ring4[]): void {
+  if (rings.length < 2) return;
+  for (let ringIndex = 0; ringIndex < rings.length - 1; ringIndex++) {
+    const startRing = rings[ringIndex];
+    const endRing = rings[ringIndex + 1];
+    // Bottom face (0 -> 1 -> 1' -> 0')
+    appendFlatQuad(buffers, startRing[0], startRing[1], endRing[1], endRing[0]);
+    // Right face (1 -> 2 -> 2' -> 1')
+    appendFlatQuad(buffers, startRing[1], startRing[2], endRing[2], endRing[1]);
+    // Top face (2 -> 3 -> 3' -> 2')
+    appendFlatQuad(buffers, startRing[2], startRing[3], endRing[3], endRing[2]);
+    // Left face (3 -> 0 -> 0' -> 3')
+    appendFlatQuad(buffers, startRing[3], startRing[0], endRing[0], endRing[3]);
+  }
+  const firstRing = rings[0];
+  appendFlatQuad(buffers, firstRing[3], firstRing[2], firstRing[1], firstRing[0]);
+  const lastRing = rings[rings.length - 1];
+  appendFlatQuad(buffers, lastRing[0], lastRing[1], lastRing[2], lastRing[3]);
+}
+
+function appendLocalOrientedPrism(
+  buffers: SimpleGeometryBuffers,
+  centerX: number,
+  centerY: number,
+  centerZ: number,
+  forwardX: number,
+  forwardZ: number,
+  rightX: number,
+  rightZ: number,
+  alongSize: number,
+  heightSize: number,
+  acrossSize: number,
+): void {
+  const halfAlong = alongSize * 0.5;
+  const halfHeight = heightSize * 0.5;
+  const halfAcross = acrossSize * 0.5;
+
+  const makePoint = (alongOffset: number, heightOffset: number, acrossOffset: number): Point3D => [
+    centerX + forwardX * alongOffset + rightX * acrossOffset,
+    centerY + heightOffset,
+    centerZ + forwardZ * alongOffset + rightZ * acrossOffset,
+  ];
+
+  const backRing: Ring4 = [
+    makePoint(-halfAlong, -halfHeight, -halfAcross),
+    makePoint(-halfAlong, -halfHeight, halfAcross),
+    makePoint(-halfAlong, halfHeight, halfAcross),
+    makePoint(-halfAlong, halfHeight, -halfAcross),
+  ];
+  const frontRing: Ring4 = [
+    makePoint(halfAlong, -halfHeight, -halfAcross),
+    makePoint(halfAlong, -halfHeight, halfAcross),
+    makePoint(halfAlong, halfHeight, halfAcross),
+    makePoint(halfAlong, halfHeight, -halfAcross),
+  ];
+  appendSweptRings(buffers, [backRing, frontRing]);
+}
+
+function appendSlenderCablePrism(
+  buffers: SimpleGeometryBuffers,
+  startPoint: Point3D,
+  endPoint: Point3D,
+  halfRadius: number,
+): void {
+  const deltaX = endPoint[0] - startPoint[0];
+  const deltaY = endPoint[1] - startPoint[1];
+  const deltaZ = endPoint[2] - startPoint[2];
+  const cableLength = Math.hypot(deltaX, deltaY, deltaZ);
+  if (cableLength < 0.05) return;
+
+  const unitX = deltaX / cableLength;
+  const unitY = deltaY / cableLength;
+  const unitZ = deltaZ / cableLength;
+
+  // Pick a non-collinear reference up vector to form an orthonormal cross section
+  let sideX = -unitZ;
+  let sideY = 0;
+  let sideZ = unitX;
+  let sideMag = Math.hypot(sideX, sideZ);
+  if (sideMag < 0.15) {
+    sideX = 1;
+    sideY = 0;
+    sideZ = 0;
+    sideMag = 1;
+  } else {
+    sideX /= sideMag;
+    sideZ /= sideMag;
+  }
+
+  const binormalX = unitY * sideZ - unitZ * sideY;
+  const binormalY = unitZ * sideX - unitX * sideZ;
+  const binormalZ = unitX * sideY - unitY * sideX;
+
+  const ringAt = (anchor: Point3D): Ring4 => [
+    [
+      anchor[0] - sideX * halfRadius - binormalX * halfRadius,
+      anchor[1] - sideY * halfRadius - binormalY * halfRadius,
+      anchor[2] - sideZ * halfRadius - binormalZ * halfRadius,
+    ],
+    [
+      anchor[0] + sideX * halfRadius - binormalX * halfRadius,
+      anchor[1] + sideY * halfRadius - binormalY * halfRadius,
+      anchor[2] + sideZ * halfRadius - binormalZ * halfRadius,
+    ],
+    [
+      anchor[0] + sideX * halfRadius + binormalX * halfRadius,
+      anchor[1] + sideY * halfRadius + binormalY * halfRadius,
+      anchor[2] + sideZ * halfRadius + binormalZ * halfRadius,
+    ],
+    [
+      anchor[0] - sideX * halfRadius + binormalX * halfRadius,
+      anchor[1] - sideY * halfRadius + binormalY * halfRadius,
+      anchor[2] - sideZ * halfRadius + binormalZ * halfRadius,
+    ],
+  ];
+
+  appendSweptRings(buffers, [ringAt(startPoint), ringAt(endPoint)]);
+}
+
+/**
+ * Builds the sculptural 6-part Cầu Ba Son (Thủ Thiêm 2) cable-stayed bridge aligned to its real Saigon River span.
+ */
+export function buildBaSonBridgeMeshes(
+  startX: number,
+  startZ: number,
+  endX: number,
+  endZ: number,
+  deckWidth: number,
+): BaSonBridgeMeshes {
+  const spanDeltaX = endX - startX;
+  const spanDeltaZ = endZ - startZ;
+  const spanLength = Math.max(1, Math.hypot(spanDeltaX, spanDeltaZ));
+  const forwardX = spanDeltaX / spanLength;
+  const forwardZ = spanDeltaZ / spanLength;
+  const rightX = -forwardZ;
+  const rightZ = forwardX;
+
+  const deckAtFraction = (fractionT: number, lateralOffset = 0, verticalOffset = 0): Point3D => {
+    const centerX = startX + spanDeltaX * fractionT + rightX * lateralOffset;
+    const centerZ = startZ + spanDeltaZ * fractionT + rightZ * lateralOffset;
+    const elevationY = sampleBaSonDeckElevation(fractionT) + verticalOffset;
+    return [centerX, elevationY, centerZ];
+  };
+
+  // 1. Aerodynamic trapezoidal box-girder soffit (28 stations)
+  const soffitBuffers = createSimpleGeometryBuffers();
+  const soffitRings: Ring4[] = [];
+  const DECK_STATION_COUNT = 28;
+  const topHalfWidth = (deckWidth + 0.14) * 0.5;
+  const bottomHalfWidth = (deckWidth * 0.60) * 0.5;
+
+  for (let stationIndex = 0; stationIndex <= DECK_STATION_COUNT; stationIndex++) {
+    const fractionT = stationIndex / DECK_STATION_COUNT;
+    const edgeTaper = Math.sin(Math.PI * fractionT);
+    const girderDepth = 0.18 + 0.14 * Math.pow(edgeTaper, 0.55);
+    const deckY = sampleBaSonDeckElevation(fractionT);
+    const centerX = startX + spanDeltaX * fractionT;
+    const centerZ = startZ + spanDeltaZ * fractionT;
+    soffitRings.push([
+      [centerX - rightX * bottomHalfWidth, deckY - girderDepth, centerZ - rightZ * bottomHalfWidth],
+      [centerX + rightX * bottomHalfWidth, deckY - girderDepth, centerZ + rightZ * bottomHalfWidth],
+      [centerX + rightX * topHalfWidth, deckY, centerZ + rightZ * topHalfWidth],
+      [centerX - rightX * topHalfWidth, deckY, centerZ - rightZ * topHalfWidth],
+    ]);
+  }
+  appendSweptRings(soffitBuffers, soffitRings);
+
+  // 2. Smooth cambered roadway asphalt surface (+Y facing quad strip)
+  const asphaltBuffers = createSimpleGeometryBuffers();
+  const asphaltHalfWidth = (deckWidth - 0.24) * 0.5;
+  for (let stationIndex = 0; stationIndex < DECK_STATION_COUNT; stationIndex++) {
+    const t0 = stationIndex / DECK_STATION_COUNT;
+    const t1 = (stationIndex + 1) / DECK_STATION_COUNT;
+    const left0 = deckAtFraction(t0, -asphaltHalfWidth, 0.015);
+    const right0 = deckAtFraction(t0, asphaltHalfWidth, 0.015);
+    const right1 = deckAtFraction(t1, asphaltHalfWidth, 0.015);
+    const left1 = deckAtFraction(t1, -asphaltHalfWidth, 0.015);
+    appendFlatQuad(asphaltBuffers, left0, right0, right1, left1);
+  }
+
+  // 3. Outer concrete parapets & slender center median barrier
+  const parapetBuffers = createSimpleGeometryBuffers();
+  const parapetCenterOffset = deckWidth * 0.5 - 0.04;
+  const parapetHalfWidth = 0.07;
+  for (const lateralSign of [-1, 1]) {
+    const parapetRings: Ring4[] = [];
+    for (let stationIndex = 0; stationIndex <= DECK_STATION_COUNT; stationIndex++) {
+      const fractionT = stationIndex / DECK_STATION_COUNT;
+      const offsetCenter = lateralSign * parapetCenterOffset;
+      const bottomLeft = deckAtFraction(fractionT, offsetCenter - parapetHalfWidth, 0);
+      const bottomRight = deckAtFraction(fractionT, offsetCenter + parapetHalfWidth, 0);
+      const topRight = deckAtFraction(fractionT, offsetCenter + parapetHalfWidth, 0.20);
+      const topLeft = deckAtFraction(fractionT, offsetCenter - parapetHalfWidth, 0.20);
+      parapetRings.push([bottomLeft, bottomRight, topRight, topLeft]);
+    }
+    appendSweptRings(parapetBuffers, parapetRings);
+  }
+  const medianRings: Ring4[] = [];
+  for (let stationIndex = 0; stationIndex <= DECK_STATION_COUNT; stationIndex++) {
+    const fractionT = stationIndex / DECK_STATION_COUNT;
+    medianRings.push([
+      deckAtFraction(fractionT, -0.06, 0.015),
+      deckAtFraction(fractionT, 0.06, 0.015),
+      deckAtFraction(fractionT, 0.05, 0.095),
+      deckAtFraction(fractionT, -0.05, 0.095),
+    ]);
+  }
+  appendSweptRings(parapetBuffers, medianRings);
+
+  // 4. Concrete river pile-cap pedestal, crossbeam & sculpted approach piers
+  const concreteBuffers = createSimpleGeometryBuffers();
+  const PYLON_FRACTION = 0.58;
+  const pylonBaseX = startX + spanDeltaX * PYLON_FRACTION;
+  const pylonBaseZ = startZ + spanDeltaZ * PYLON_FRACTION;
+  const pylonDeckY = sampleBaSonDeckElevation(PYLON_FRACTION);
+
+  // Heavy chamfered river pile-cap foundation
+  appendLocalOrientedPrism(
+    concreteBuffers,
+    pylonBaseX,
+    0.29,
+    pylonBaseZ,
+    forwardX,
+    forwardZ,
+    rightX,
+    rightZ,
+    3.2,
+    0.58,
+    deckWidth + 2.3,
+  );
+  // Horizontal deck-support crossbeam tying the two pylon legs under the box girder
+  appendLocalOrientedPrism(
+    concreteBuffers,
+    pylonBaseX + forwardX * 0.06,
+    pylonDeckY - 0.26,
+    pylonBaseZ + forwardZ * 0.06,
+    forwardX,
+    forwardZ,
+    rightX,
+    rightZ,
+    0.95,
+    0.34,
+    deckWidth + 1.6,
+  );
+  // Sculpted twin-column + flared hammerhead approach piers
+  for (const pierFraction of [0.06, 0.74, 0.88]) {
+    const pierX = startX + spanDeltaX * pierFraction;
+    const pierZ = startZ + spanDeltaZ * pierFraction;
+    const pierTopY = Math.max(0.26, sampleBaSonDeckElevation(pierFraction) - 0.24);
+    const columnHeight = Math.max(0.22, pierTopY - 0.14);
+    for (const sideSign of [-1, 1]) {
+      const colOffset = sideSign * (deckWidth * 0.26);
+      appendLocalOrientedPrism(
+        concreteBuffers,
+        pierX + rightX * colOffset,
+        columnHeight * 0.5,
+        pierZ + rightZ * colOffset,
+        forwardX,
+        forwardZ,
+        rightX,
+        rightZ,
+        0.52,
+        columnHeight,
+        0.38,
+      );
+    }
+    appendLocalOrientedPrism(
+      concreteBuffers,
+      pierX,
+      pierTopY - 0.08,
+      pierZ,
+      forwardX,
+      forwardZ,
+      rightX,
+      rightZ,
+      0.66,
+      0.20,
+      deckWidth * 0.78,
+    );
+  }
+
+  // 5. Iconic asymmetric leaning inverted-Y / dragon-head white steel pylon spire
+  const spireBuffers = createSimpleGeometryBuffers();
+  const makeHorizontalSectionRing = (
+    centerX: number,
+    centerY: number,
+    centerZ: number,
+    halfAlong: number,
+    halfAcross: number,
+  ): Ring4 => [
+    [
+      centerX - forwardX * halfAlong - rightX * halfAcross,
+      centerY,
+      centerZ - forwardZ * halfAlong - rightZ * halfAcross,
+    ],
+    [
+      centerX - forwardX * halfAlong + rightX * halfAcross,
+      centerY,
+      centerZ - forwardZ * halfAlong + rightZ * halfAcross,
+    ],
+    [
+      centerX + forwardX * halfAlong + rightX * halfAcross,
+      centerY,
+      centerZ + forwardZ * halfAlong + rightZ * halfAcross,
+    ],
+    [
+      centerX + forwardX * halfAlong - rightX * halfAcross,
+      centerY,
+      centerZ + forwardZ * halfAlong - rightZ * halfAcross,
+    ],
+  ];
+
+  // Twin splayed curved lower legs (outside deck width, arching cleanly into the central saddle)
+  const LEG_STATIONS = 16;
+  const legBaseAcross = deckWidth * 0.5 + 0.62;
+  for (const sideSign of [-1, 1]) {
+    const legRings: Ring4[] = [];
+    for (let stationIndex = 0; stationIndex <= LEG_STATIONS; stationIndex++) {
+      const paramU = stationIndex / LEG_STATIONS;
+      const elevationY = 0.48 + (6.35 - 0.48) * paramU;
+      const gentleOutwardBow = Math.sin(Math.PI * Math.min(1, paramU * 1.15)) * 0.14 * (1 - paramU);
+      const acrossOffset = sideSign * (0.14 + (legBaseAcross - 0.14) * Math.pow(1 - paramU, 1.35) + gentleOutwardBow);
+      const alongOffset = 1.55 * paramU * paramU;
+      const halfAlong = (0.86 - 0.18 * paramU) * 0.5;
+      const halfAcross = (0.56 - 0.14 * paramU) * 0.5;
+      legRings.push(
+        makeHorizontalSectionRing(
+          pylonBaseX + forwardX * alongOffset + rightX * acrossOffset,
+          elevationY,
+          pylonBaseZ + forwardZ * alongOffset + rightZ * acrossOffset,
+          halfAlong,
+          halfAcross,
+        ),
+      );
+    }
+    appendSweptRings(spireBuffers, legRings);
+  }
+
+  // Single leaning tapered upper mast / dragon-head crown
+  const sampleMastCenter = (paramV: number): { point: Point3D; halfAlong: number; halfAcross: number } => {
+    const clampedV = Math.max(0, Math.min(1, paramV));
+    const elevationY = 6.15 + (12.1 - 6.15) * clampedV;
+    const alongOffset = 1.55 + 2.05 * Math.pow(clampedV, 1.18);
+    const halfAlong = (0.92 - 0.46 * clampedV) * 0.5;
+    const halfAcross = (0.82 - 0.48 * clampedV) * 0.5;
+    return {
+      point: [
+        pylonBaseX + forwardX * alongOffset,
+        elevationY,
+        pylonBaseZ + forwardZ * alongOffset,
+      ],
+      halfAlong,
+      halfAcross,
+    };
+  };
+
+  const MAST_STATIONS = 14;
+  const mastRings: Ring4[] = [];
+  for (let stationIndex = 0; stationIndex <= MAST_STATIONS; stationIndex++) {
+    const paramV = stationIndex / MAST_STATIONS;
+    const sample = sampleMastCenter(paramV);
+    mastRings.push(
+      makeHorizontalSectionRing(
+        sample.point[0],
+        sample.point[1],
+        sample.point[2],
+        sample.halfAlong,
+        sample.halfAcross,
+      ),
+    );
+  }
+  appendSweptRings(spireBuffers, mastRings);
+
+  // Subtle architectural collar flange near upper mast crown (v = 0.88)
+  const collarSample = sampleMastCenter(0.88);
+  appendLocalOrientedPrism(
+    spireBuffers,
+    collarSample.point[0],
+    collarSample.point[1],
+    collarSample.point[2],
+    forwardX,
+    forwardZ,
+    rightX,
+    rightZ,
+    collarSample.halfAlong * 2.32,
+    0.18,
+    collarSample.halfAcross * 2.36,
+  );
+
+  // 6. Twin asymmetric semi-fan / harp stay-cable planes (10 main-span + 7 back-span pairs = 34 cables)
+  const cableBuffers = createSimpleGeometryBuffers();
+  const mainSpanAnchors = [0.08, 0.13, 0.18, 0.23, 0.28, 0.33, 0.38, 0.43, 0.48, 0.52];
+  const backSpanAnchors = [0.64, 0.69, 0.74, 0.79, 0.84, 0.89, 0.94];
+  const cableAnchorLateral = deckWidth * 0.5 - 0.06;
+
+  for (let index = 0; index < mainSpanAnchors.length; index++) {
+    const deckFraction = mainSpanAnchors[index];
+    const mastV = 0.94 - (index / (mainSpanAnchors.length - 1)) * (0.94 - 0.12);
+    const mastSample = sampleMastCenter(mastV);
+    for (const sideSign of [-1, 1]) {
+      const mastAnchor: Point3D = [
+        mastSample.point[0] + rightX * (sideSign * mastSample.halfAcross * 0.55),
+        mastSample.point[1],
+        mastSample.point[2] + rightZ * (sideSign * mastSample.halfAcross * 0.55),
+      ];
+      const deckAnchor = deckAtFraction(deckFraction, sideSign * cableAnchorLateral, 0.12);
+      appendSlenderCablePrism(cableBuffers, mastAnchor, deckAnchor, 0.024);
+    }
+  }
+
+  for (let index = 0; index < backSpanAnchors.length; index++) {
+    const deckFraction = backSpanAnchors[index];
+    const mastV = 0.18 + (index / (backSpanAnchors.length - 1)) * (0.90 - 0.18);
+    const mastSample = sampleMastCenter(mastV);
+    for (const sideSign of [-1, 1]) {
+      const mastAnchor: Point3D = [
+        mastSample.point[0] + rightX * (sideSign * mastSample.halfAcross * 0.55),
+        mastSample.point[1],
+        mastSample.point[2] + rightZ * (sideSign * mastSample.halfAcross * 0.55),
+      ];
+      const deckAnchor = deckAtFraction(deckFraction, sideSign * cableAnchorLateral, 0.12);
+      appendSlenderCablePrism(cableBuffers, mastAnchor, deckAnchor, 0.024);
+    }
+  }
+
+  return {
+    deckSoffit: finishSimpleGeometry(soffitBuffers),
+    deckAsphalt: finishSimpleGeometry(asphaltBuffers),
+    deckParapets: finishSimpleGeometry(parapetBuffers),
+    pylonConcrete: finishSimpleGeometry(concreteBuffers),
+    pylonSpire: finishSimpleGeometry(spireBuffers),
+    cables: finishSimpleGeometry(cableBuffers),
+  };
+}

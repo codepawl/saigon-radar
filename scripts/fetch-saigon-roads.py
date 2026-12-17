@@ -16,13 +16,14 @@ EARTH_RADIUS_M = 6378137.0
 DEG_TO_RAD = math.pi / 180.0
 COS_ORIGIN = math.cos(ORIGIN_LAT * DEG_TO_RAD)
 
-# Full arterial bbox + denser inner-city residential bbox
-ARTERIAL_BBOX = (106.652, 10.742, 106.746, 10.816)
-CORE_RESIDENTIAL_BBOX = (106.664, 10.750, 106.732, 10.806)
+# Full arterial bbox + expanded inner/outer residential bbox
+ARTERIAL_BBOX = (106.632, 10.725, 106.766, 10.830)
+CORE_RESIDENTIAL_BBOX = (106.644, 10.734, 106.754, 10.820)
 
 ARTERIAL_CLASSES = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary'}
-LOCAL_CLASSES = {'residential', 'unclassified'}
-ALLOWED_CLASSES = ARTERIAL_CLASSES | LOCAL_CLASSES
+LOCAL_CLASSES = {'residential', 'unclassified', 'living_street'}
+SERVICE_CLASSES = {'service'}
+ALLOWED_CLASSES = ARTERIAL_CLASSES | LOCAL_CLASSES | SERVICE_CLASSES
 SKIP_FLAGS = {'is_under_construction', 'is_abandoned'}
 
 
@@ -121,7 +122,7 @@ def resolve_oneway(access_rules: list[dict] | None) -> int:
 
 
 def main() -> None:
-    city_path = Path('/Users/an/Documents/codepawl/saigon-radar/public/data/saigon-city.json')
+    city_path = Path('public/data/saigon-city.json')
     city = json.loads(city_path.read_text(encoding='utf-8'))
 
     water_records = [(poly, compute_box(poly)) for poly in city.get('waterPolys', [])]
@@ -154,8 +155,8 @@ def main() -> None:
         if geom.is_empty or not isinstance(geom, LineString) or len(geom.coords) < 2:
             continue
 
-        # Keep residential roads inside denser Saigon core so bundle stays fast
-        if road_class in LOCAL_CLASSES:
+        # Keep residential and qualifying service roads inside expanded Saigon urban bbox
+        if road_class in LOCAL_CLASSES or road_class in SERVICE_CLASSES:
             min_lon, min_lat, max_lon, max_lat = geom.bounds
             if (
                 max_lon < CORE_RESIDENTIAL_BBOX[0]
@@ -227,17 +228,19 @@ def main() -> None:
             if any(abs(px) > 940 or abs(pz) > 940 for px, pz in world_points):
                 continue
 
-            tolerance = 0.24 if road_class in LOCAL_CLASSES else 0.14
+            tolerance = 0.26 if (road_class in LOCAL_CLASSES or road_class in SERVICE_CLASSES) else 0.15
             simplified = simplify_world(world_points, tolerance)
             if len(simplified) < 2:
                 continue
 
-            # Drop degenerate tiny fragments (< 1.5m)
+            # Drop degenerate tiny fragments (< 1.8m) and unnamed tiny service driveways (< 35m)
             total_length = sum(
                 math.hypot(simplified[i + 1][0] - simplified[i][0], simplified[i + 1][1] - simplified[i][1])
                 for i in range(len(simplified) - 1)
             )
-            if total_length < 0.15:
+            if total_length < 0.18:
+                continue
+            if road_class in SERVICE_CLASSES and not road_name and total_length < 3.5:
                 continue
 
             flat_xz: list[float] = []

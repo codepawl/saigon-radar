@@ -8,7 +8,7 @@ export interface CameraPreset {
 }
 
 const Q1_CENTER = latLngToWorld(10.7745, 106.7010);
-const BASON_CENTER = latLngToWorld(10.7796, 106.7100);
+const BASON_CENTER = { x: 105.0, z: -27.2 };
 const L81_CENTER = latLngToWorld(10.7949, 106.7219);
 const CHOLON_CENTER = latLngToWorld(10.7525, 106.6635);
 const THUTHIEM_PORTAL = latLngToWorld(10.7684, 106.7034);
@@ -29,8 +29,8 @@ export const CAMERA_PRESETS: readonly CameraPreset[] = [
   {
     id: 'bason',
     label: 'Cầu Ba Son',
-    eye: [BASON_CENTER.x - 46, 28, BASON_CENTER.z + 52],
-    target: [BASON_CENTER.x, 3, BASON_CENTER.z],
+    eye: [BASON_CENTER.x - 36, 21, BASON_CENTER.z + 42],
+    target: [BASON_CENTER.x + 2, 4.5, BASON_CENTER.z],
   },
   {
     id: 'thuthiem',
@@ -61,6 +61,14 @@ export interface OrbitCameraState {
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
+}
+
+function clampTargetX(value: number): number {
+  return clamp(value, -460, 440);
+}
+
+function clampTargetZ(value: number): number {
+  return clamp(value, -360, 340);
 }
 
 function orbitFromEyeTarget(eye: readonly [number, number, number], target: readonly [number, number, number]): OrbitCameraState {
@@ -125,8 +133,8 @@ export class SaigonCameraRig {
   }
 
   flyToPoint(x: number, z: number, distance = 58, targetPitch?: number): void {
-    this.desired.target = [clamp(x, -750, 750), 1.5, clamp(z, -750, 750)];
-    this.desired.distance = clamp(distance, 10, 520);
+    this.desired.target = [clampTargetX(x), 1.5, clampTargetZ(z)];
+    this.desired.distance = clamp(distance, 10, 450);
     this.desired.pitch =
       typeof targetPitch === 'number'
         ? clamp(targetPitch, 0.25, 1.35)
@@ -134,7 +142,7 @@ export class SaigonCameraRig {
   }
 
   zoomBy(factor: number): void {
-    this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
+    this.desired.distance = clamp(this.desired.distance * factor, 10, 450);
   }
 
   toggleTiltMode(): void {
@@ -177,8 +185,8 @@ export class SaigonCameraRig {
     const rightZ = -Math.sin(this.desired.yaw);
     const forwardX = -Math.sin(this.desired.yaw);
     const forwardZ = -Math.cos(this.desired.yaw);
-    this.desired.target[0] = clamp(this.desired.target[0] - rightX * dx * panScale + forwardX * dy * panScale, -750, 750);
-    this.desired.target[2] = clamp(this.desired.target[2] - rightZ * dx * panScale + forwardZ * dy * panScale, -750, 750);
+    this.desired.target[0] = clampTargetX(this.desired.target[0] - rightX * dx * panScale + forwardX * dy * panScale);
+    this.desired.target[2] = clampTargetZ(this.desired.target[2] - rightZ * dx * panScale + forwardZ * dy * panScale);
   }
 
   attach(canvas: HTMLCanvasElement, onClickPick: (clientX: number, clientY: number) => void): () => void {
@@ -231,7 +239,7 @@ export class SaigonCameraRig {
         // 2-finger pinch zoom
         if (this.prevPinchDist > 0) {
           const ratio = this.prevPinchDist / dist;
-          this.desired.distance = clamp(this.desired.distance * ratio, 10, 620);
+          this.desired.distance = clamp(this.desired.distance * ratio, 10, 450);
         }
 
         // 2-finger twist yaw orbit
@@ -308,7 +316,7 @@ export class SaigonCameraRig {
       if (event.ctrlKey) {
         // Trackpad pinch-to-zoom on macOS/Chrome
         const factor = Math.exp(event.deltaY * 0.009);
-        this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
+        this.desired.distance = clamp(this.desired.distance * factor, 10, 450);
         return;
       }
 
@@ -329,7 +337,7 @@ export class SaigonCameraRig {
 
       // Traditional discrete mouse wheel zooms smoothly
       const factor = Math.exp(event.deltaY * 0.0014);
-      this.desired.distance = clamp(this.desired.distance * factor, 10, 620);
+      this.desired.distance = clamp(this.desired.distance * factor, 10, 450);
     };
 
     const onContextMenu = (event: MouseEvent) => {
@@ -384,15 +392,11 @@ export class SaigonCameraRig {
       const rightZ = -Math.sin(this.desired.yaw);
       const forwardX = -Math.sin(this.desired.yaw);
       const forwardZ = -Math.cos(this.desired.yaw);
-      this.desired.target[0] = clamp(
+      this.desired.target[0] = clampTargetX(
         this.desired.target[0] + (forwardX * moveForward + rightX * moveRight) * moveStep,
-        -750,
-        750,
       );
-      this.desired.target[2] = clamp(
+      this.desired.target[2] = clampTargetZ(
         this.desired.target[2] + (forwardZ * moveForward + rightZ * moveRight) * moveStep,
-        -750,
-        750,
       );
     }
 

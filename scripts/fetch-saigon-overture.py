@@ -20,12 +20,12 @@ EARTH_RADIUS_M = 6378137.0
 DEG_TO_RAD = math.pi / 180.0
 COS_ORIGIN = math.cos(ORIGIN_LAT * DEG_TO_RAD)
 
-LON_MIN, LAT_MIN, LON_MAX, LAT_MAX = 106.655, 10.745, 106.742, 10.812
+LON_MIN, LAT_MIN, LON_MAX, LAT_MAX = 106.634, 10.727, 106.762, 10.828
 GOOGLE_25D_COG_URL = (
     "/vsicurl/https://storage.googleapis.com/open-buildings-temporal-data/v1/geotiffs/"
     "31754_2023_06_30/tile_TJmqX_9eRXo.tif"
 )
-MAX_BUILDINGS = 42000
+MAX_BUILDINGS = 56000
 
 
 def lng_lat_to_world(longitude: float, latitude: float) -> tuple[float, float]:
@@ -235,9 +235,9 @@ def main() -> None:
 
         in_core = abs(center_x) <= 240.0 and abs(center_z) <= 210.0
         if not is_part:
-            if in_core and area_sqm < 32.0 and height_m < 12.0:
+            if in_core and area_sqm < 34.0 and height_m < 12.0:
                 return False
-            if not in_core and area_sqm < 70.0 and height_m < 14.0:
+            if not in_core and area_sqm < 52.0 and height_m < 12.0:
                 return False
 
         flat_xz: list[float] = []
@@ -253,9 +253,9 @@ def main() -> None:
         if min_h_m > 0.5:
             entry["b"] = round1(min_h_m / METERS_PER_UNIT)
 
-        central_priority = 120.0 if in_core else 0.0
-        score = (1 if is_part else 0, central_priority + height_m * 0.6 + area_sqm * 0.02)
-        candidates.append((score, source_key, is_part, entry))
+        cell_key = (int(math.floor(center_x / 100.0)), int(math.floor(center_z / 100.0)))
+        score = (1 if is_part else 0, height_m * 0.7 + area_sqm * 0.02)
+        candidates.append((cell_key, in_core, score, source_key, is_part, entry))
         if is_part and parent_building_id:
             parent_ids_with_parts.add(parent_building_id)
         if is_part:
@@ -296,11 +296,32 @@ def main() -> None:
             is_part=False,
         )
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    selected = candidates[:MAX_BUILDINGS]
+    # Spatially balanced cell stratification so outer districts never go bare
+    cells: dict[tuple[int, int], list[tuple[bool, tuple[int, float], str, bool, dict]]] = {}
+    for cell_key, in_core, score, source_key, is_part, entry in candidates:
+        cells.setdefault(cell_key, []).append((in_core, score, source_key, is_part, entry))
+
+    selected: list[tuple[str, bool, dict]] = []
+    leftovers: list[tuple[bool, tuple[int, float], str, bool, dict]] = []
+    PER_CELL_QUOTA = 380
+
+    for cell_items in cells.values():
+        cell_items.sort(key=lambda item: item[1], reverse=True)
+        for index, item in enumerate(cell_items):
+            if index < PER_CELL_QUOTA and len(selected) < MAX_BUILDINGS:
+                selected.append((item[2], item[3], item[4]))
+            else:
+                leftovers.append(item)
+
+    if len(selected) < MAX_BUILDINGS and leftovers:
+        leftovers.sort(key=lambda item: (1 if item[0] else 0, item[1]), reverse=True)
+        remaining_slots = MAX_BUILDINGS - len(selected)
+        for _, _, source_key, is_part, entry in leftovers[:remaining_slots]:
+            selected.append((source_key, is_part, entry))
+
     kept_buildings = []
     kept_parts = 0
-    for _, source_key, is_part, entry in selected:
+    for source_key, is_part, entry in selected:
         source_counts[source_key] += 1
         if is_part:
             kept_parts += 1

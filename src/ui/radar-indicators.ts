@@ -99,6 +99,8 @@ export class RadarIndicatorOverlay {
     for (const [id, node] of this.activeNodes.entries()) {
       if (!nextIds.has(id)) {
         node.button.hidden = true;
+        node.button.style.transform = '';
+        delete node.button.dataset.indicatorId;
         node.currentIndicator = null;
         this.activeNodes.delete(id);
         this.freePool.push(node);

@@ -14,10 +14,14 @@ import { buildShareUrl, parseShareState } from '../src/ui/share-state.js';
 import { queryRadarSearch } from '../src/ui/search.js';
 import { SaigonCameraRig } from '../src/scene/camera-rig.js';
 import {
+  buildBaSonBridgeMeshes,
   buildRibbonsGeometry,
   buildRoadNetworkGeometry,
   buildTunnelPortalsGeometry,
   createRadarRingGeometry,
+  filterTreePointsAwayFromWater,
+  isSegmentOnHeroBridge,
+  sampleBaSonDeckElevation,
 } from '../src/scene/geometry-builders.js';
 import { classifyTrafficSpeed, computeLiveTrafficFlow } from '../src/scene/traffic-flow.js';
 import { parseShardPredictions, type EbmsCoverData } from '../worker/ebms.js';
@@ -452,5 +456,68 @@ describe('Atmosphere and share URL state', () => {
     const ring = createRadarRingGeometry(0.68, 1.0, 24);
     expect(ring.positions.length).toBe((24 + 1) * 2 * 3);
     expect(ring.indices.length).toBe(24 * 6);
+  });
+
+  it('filters out trees inside or within 1.5 world units of water polygons and canals', () => {
+    const waterPolygon = [0, 0, 10, 0, 10, 10, 0, 10];
+    const canalRibbon = { xz: [25, -5, 25, 15], width: 1.2 };
+    const candidateTrees = [
+      // Inside water polygon -> drop
+      5, 5, 1.0,
+      // Outside water polygon edge at distance 0.8 (< 1.5) -> drop
+      10.8, 5, 1.1,
+      // Too close to canal ribbon centerline (distance 1.9 < 1.5 + 0.6) -> drop
+      26.9, 5, 0.9,
+      // Safe on land away from both water polygon and canal -> keep
+      14, 5, 1.25,
+    ];
+
+    const filteredTrees = filterTreePointsAwayFromWater(candidateTrees, [waterPolygon], [canalRibbon], 1.5);
+    expect(filteredTrees).toEqual([14, 5, 1.25]);
+  });
+
+  it('builds 6-part Cầu Ba Son geometry with cambered deck and suppresses only aligned span segments', () => {
+    expect(sampleBaSonDeckElevation(0)).toBeCloseTo(0.48, 4);
+    expect(sampleBaSonDeckElevation(0.5)).toBeCloseTo(1.46, 4);
+    expect(sampleBaSonDeckElevation(1)).toBeCloseTo(0.085, 4);
+
+    const meshes = buildBaSonBridgeMeshes(83.35, -39.35, 127.55, -14.81, 2.35);
+    for (const part of [
+      meshes.deckSoffit,
+      meshes.deckAsphalt,
+      meshes.deckParapets,
+      meshes.pylonConcrete,
+      meshes.pylonSpire,
+      meshes.cables,
+    ]) {
+      expect(part.positions.length).toBeGreaterThan(0);
+      expect(part.indices.length).toBeGreaterThan(0);
+      const vertexCount = part.positions.length / 3;
+      for (let offset = 0; offset < part.positions.length; offset++) {
+        expect(Number.isFinite(part.positions[offset])).toBe(true);
+      }
+      for (let offset = 0; offset < part.indices.length; offset++) {
+        expect(part.indices[offset]).toBeLessThan(vertexCount);
+      }
+    }
+
+    const deckBounds = { ax: 83.35, az: -39.35, bx: 127.55, bz: -14.81, halfWidth: 2.35 * 1.15 };
+    // Aligned segment inside Ba Son river span -> suppressed
+    expect(isSegmentOnHeroBridge(92, -34.5, 118, -20.1, deckBounds)).toBe(true);
+    // Perpendicular Q1 ramp Nhánh N1 approaching [83.17, -39.02] -> preserved
+    expect(isSegmentOnHeroBridge(70.52, -16.24, 83.17, -39.02, deckBounds)).toBe(false);
+  });
+
+  it('clamps SaigonCameraRig target coordinates inside populated Saigon bounds', () => {
+    const rig = new SaigonCameraRig('overview');
+    rig.flyToPoint(-900, 900, 700);
+    expect(rig.desired.target[0]).toBe(-460);
+    expect(rig.desired.target[2]).toBe(340);
+    expect(rig.desired.distance).toBe(450);
+
+    rig.flyToPoint(900, -900, 5);
+    expect(rig.desired.target[0]).toBe(440);
+    expect(rig.desired.target[2]).toBe(-360);
+    expect(rig.desired.distance).toBe(10);
   });
 });

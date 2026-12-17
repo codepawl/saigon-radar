@@ -466,7 +466,12 @@ body {
   gap: 12px;
 }
 
-.inspector-card[hidden] {
+.inspector-card[hidden],
+.radar-pin[hidden],
+.radar-pin-meta[hidden],
+.map-controls[hidden],
+.search-results[hidden],
+.preset-btn[hidden] {
   display: none;
 }
 
